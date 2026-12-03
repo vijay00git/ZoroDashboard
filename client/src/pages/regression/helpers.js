@@ -80,19 +80,19 @@ export function normaliseRuns(local, jenkins) {
   const queued = [];
   const done = [];
   if (local.active) {
-    active.push({ key: local.active.id, source: 'local', id: local.active.id, spec: local.active.specPath, status: 'running', startedAt: local.active.startedAt, env: local.active.environment });
+    active.push({ key: local.active.id, source: 'local', id: local.active.id, spec: local.active.specPath, status: 'running', startedAt: local.active.startedAt, env: local.active.environment, raw: local.active });
   }
   (local.queue || []).forEach((q) => queued.push({ key: q.id, source: 'local', id: q.id, spec: q.path, status: 'queued', startedAt: q.queuedAt, env: q.environment }));
-  (jenkins.running || []).forEach((r) => active.push({ key: r.id, source: 'jenkins', id: r.id, spec: r.path, status: r.status === 'building' ? 'running' : 'waiting', startedAt: r.startedAt || r.queuedAt, env: r.environment, job: r.jobName, url: r.buildUrl || r.jobUrl, cases: r.cases }));
+  (jenkins.running || []).forEach((r) => active.push({ key: r.id, source: 'jenkins', id: r.id, spec: r.path, status: r.status === 'building' ? 'running' : 'waiting', startedAt: r.startedAt || r.queuedAt, env: r.environment, job: r.jobName, url: r.buildUrl || r.jobUrl, cases: r.cases, raw: r }));
   (jenkins.queue || []).forEach((q) => queued.push({ key: q.id, source: 'jenkins', id: q.id, spec: q.path, status: 'queued', startedAt: q.queuedAt, env: q.environment, cases: q.cases }));
   (local.history || []).forEach((h) => done.push({
     key: h.id, source: 'local', id: h.id, spec: h.specPath, status: h.status, startedAt: h.startedAt, at: h.completedAt || h.startedAt,
-    duration: h.duration, env: h.environment, stats: h.stats, cases: Object.keys(h.caseResults || {}).map((c) => `C${c}`),
+    duration: h.duration, env: h.environment, stats: h.stats, cases: Object.keys(h.caseResults || {}).map((c) => `C${c}`), raw: h,
   }));
   (jenkins.history || []).forEach((h) => done.push({
     key: h.id, source: 'jenkins', id: h.id, spec: h.path, status: JENKINS_STATUS[String(h.status || '').toUpperCase()] || String(h.status || '').toLowerCase(),
     startedAt: h.startedAt, at: h.completedAt || h.startedAt, duration: h.duration, env: h.environment, url: h.buildUrl, job: h.jobName,
-    build: h.buildNumber, cases: h.cases || [],
+    build: h.buildNumber, cases: h.cases || [], raw: h,
   }));
   done.sort((a, b) => (b.at || 0) - (a.at || 0));
   return { active, queued, done };
@@ -115,3 +115,67 @@ export function caseTrends(localHistory, jenkinsHistory, n = 8) {
   Object.keys(out).forEach((id) => { out[id] = out[id].sort((a, b) => a.at - b.at).slice(-n); });
   return out;
 }
+
+// Average finished duration per spec and source, from the last 5 completed runs.
+export function avgDurations(localHistory, jenkinsHistory) {
+  const acc = { local: {}, jenkins: {} };
+  const add = (src, path, ms) => {
+    if (!path || !ms || ms < 1000) return;
+    const list = (acc[src][path] = acc[src][path] || []);
+    if (list.length < 5) list.push(ms);
+  };
+  // Histories are newest-first, so the first 5 seen are the most recent.
+  (localHistory || []).forEach((h) => { if (h.completedAt) add('local', h.specPath, h.duration); });
+  [...(jenkinsHistory || [])].reverse().forEach((h) => { if (h.completedAt) add('jenkins', h.path, h.duration); });
+  const avg = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.reduce((a, b) => a + b, 0) / v.length]));
+  const all = (o) => { const v = Object.values(o).flat(); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 5 * 60000; };
+  return { local: avg(acc.local), jenkins: avg(acc.jenkins), fallback: { local: all(acc.local), jenkins: all(acc.jenkins) } };
+}
+
+export const estimateFor = (avg, source, path) => avg[source][path] || avg[source === 'local' ? 'jenkins' : 'local'][path] || avg.fallback[source];
+
+// Every finished run that included this case, newest first, with the case's own result.
+export function caseRuns(id, feedDone) {
+  return feedDone.filter((r) => (r.cases || []).includes(id)).map((r) => {
+    let caseStatus = r.status;
+    if (r.source === 'local') caseStatus = LOCAL_STATUS[(r.raw?.caseResults || {})[numId(id)]] || r.status;
+    else if (r.status === 'failed' && (r.cases || []).length > 1) caseStatus = 'buildfail';
+    return { ...r, caseStatus };
+  });
+}
+
+// Counts passing/failing tests in a live Cypress spec-reporter log.
+export function liveCounts(log) {
+  // eslint-disable-next-line no-control-regex
+  const clean = String(log || '').replace(/\x1b\[[0-9;]*m/g, '');
+  const passed = (clean.match(/^\s+[✓√]/gm) || []).length;
+  const failed = (clean.match(/^\s+\d+\) /gm) || []).length;
+  return { passed, failed };
+}
+
+const DAY = 24 * 3600 * 1000;
+
+// Flaky = the result flips at least twice (e.g. pass → fail → pass). A single
+// fail-then-fixed change isn't flaky. Ambiguous build failures are ignored.
+export function isFlaky(trend) {
+  const t = (trend || []).filter((x) => x.status === 'passed' || x.status === 'failed');
+  let flips = 0;
+  for (let i = 1; i < t.length; i++) if (t[i].status !== t[i - 1].status) flips++;
+  return flips >= 2;
+}
+// Quick filters; each gets the case row, latest results and trend list.
+export const QUICK_FILTERS = [
+  { key: 'flaky', label: 'Flaky', test: (r, ctx) => isFlaky(ctx.trends[r.id]) },
+  { key: 'jenkinsOnly', label: 'Failing on Jenkins only', test: (r, ctx) => {
+    const j = ctx.jenkins[r.id]; const l = ctx.local[r.id];
+    return j && (j.status === 'failed' || j.status === 'buildfail') && l && l.status === 'passed';
+  } },
+  { key: 'localOnly', label: 'Failing locally only', test: (r, ctx) => {
+    const j = ctx.jenkins[r.id]; const l = ctx.local[r.id];
+    return l && l.status === 'failed' && j && j.status === 'passed';
+  } },
+  { key: 'stale', label: 'Not run in 7 days', test: (r, ctx) => {
+    const last = Math.max(ctx.local[r.id]?.at || 0, ctx.jenkins[r.id]?.at || 0);
+    return ctx.now - last > 7 * DAY;
+  } },
+];

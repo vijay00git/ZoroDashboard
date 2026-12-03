@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Laptop, Server, Square, X, ExternalLink, ChevronDown, ChevronRight, Activity, History, Clock } from 'lucide-react';
-import { ago, dur, specName } from './helpers';
+import { Laptop, Server, Square, X, ExternalLink, ChevronDown, ChevronRight, Activity, History, Clock, Image } from 'lucide-react';
+import { ago, dur, specName, estimateFor, liveCounts } from './helpers';
 
 const SourceBadge = ({ source }) => (
   <span className={`rg-src rg-src-${source}`}>
@@ -11,13 +11,15 @@ const SourceBadge = ({ source }) => (
 
 const StatusDot = ({ status }) => <span className={`rg-dot rg-dot-${status}`} title={status} />;
 
-// Tails the active local run's log so progress is visible without leaving the page.
-const LogTail = ({ runId }) => {
+// eslint-disable-next-line no-control-regex
+const stripAnsi = (t) => String(t || '').replace(/\x1b\[[0-9;]*m/g, '');
+
+// Polls the active local run's log; mounted once per run (rows are keyed by run id).
+const useLocalLog = (runId, enabled) => {
   const [text, setText] = useState('');
   const cursor = useRef(0);
-  const box = useRef(null);
-  // Mounted once per run (rows are keyed by run id), so the cursor starts at 0.
   useEffect(() => {
+    if (!enabled) return undefined;
     let stop = false;
     const tick = () => {
       fetch(`/api/cypress/logs/${runId}?cursor=${cursor.current}`, { cache: 'no-store' })
@@ -25,53 +27,76 @@ const LogTail = ({ runId }) => {
         .then((b) => {
           if (stop || !b) return;
           cursor.current = b.cursor;
-          if (b.log) setText((t) => (t + b.log).slice(-20000));
+          if (b.log) setText((t) => (t + stripAnsi(b.log)).slice(-60000));
         })
         .catch(() => {});
     };
     tick();
     const t = setInterval(tick, 2000);
     return () => { stop = true; clearInterval(t); };
-  }, [runId]);
-  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [text]);
-  // eslint-disable-next-line no-control-regex
-  return <pre ref={box} className="rg-log">{text.replace(/\x1b\[[0-9;]*m/g, '') || 'Waiting for output…'}</pre>;
+  }, [runId, enabled]);
+  return text;
 };
 
-const ActiveRow = ({ run, onStop, now }) => {
-  const [open, setOpen] = useState(run.source === 'local');
+const LogTail = ({ text }) => {
+  const box = useRef(null);
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [text]);
+  return <pre ref={box} className="rg-log">{text.slice(-12000) || 'Waiting for output…'}</pre>;
+};
+
+const ActiveRow = ({ run, onStop, now, avg, onOpen }) => {
+  const isLocal = run.source === 'local';
+  const [open, setOpen] = useState(false);
+  const log = useLocalLog(run.id, isLocal);
+  const counts = isLocal ? liveCounts(log) : null;
+  const elapsed = Math.max(0, now - (run.startedAt || now));
+  const est = estimateFor(avg, run.source, run.spec);
+  const waiting = run.status === 'waiting';
+  // Elapsed against the spec's usual time, held under 100% until it actually finishes.
+  const pct = waiting ? 0 : Math.min(97, (elapsed / est) * 100);
+  const over = !waiting && elapsed > est;
+
   return (
     <div className="rg-run rg-run-active">
-      <div className="rg-run-main">
+      <div className="rg-run-main rg-clickable" onClick={() => onOpen(run, true)}>
         <span className="rg-pulse" />
         <div className="rg-run-body">
           <div className="rg-run-title" title={run.spec}>{specName(run.spec)}</div>
           <div className="rg-run-meta">
             <SourceBadge source={run.source} />
-            <span>{run.status === 'waiting' ? 'waiting on Jenkins' : 'running'}</span>
-            <span><Clock size={11} /> {dur(Math.max(0, now - (run.startedAt || now)))}</span>
-            {run.job && <span className="rg-muted">{run.job}</span>}
+            <span>{waiting ? 'waiting on Jenkins' : 'running'}</span>
+            <span><Clock size={11} /> {dur(elapsed)}</span>
+            {counts && (counts.passed > 0 || counts.failed > 0) && (
+              <span><b className="rg-st-passed">{counts.passed}✓</b>{counts.failed > 0 && <b className="rg-st-failed">&nbsp;{counts.failed}✗</b>}</span>
+            )}
+            {run.env && <span className="rg-muted">{run.env}</span>}
           </div>
         </div>
-        {run.url && <a className="rg-icon-btn" href={run.url} target="_blank" rel="noreferrer" title="Open in Jenkins"><ExternalLink size={14} /></a>}
-        {run.source === 'local' && (
-          <button type="button" className="rg-icon-btn" onClick={() => setOpen((o) => !o)} title="Toggle log">
-            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </button>
-        )}
-        <button type="button" className="rg-icon-btn danger" onClick={() => onStop(run)} title="Stop"><Square size={13} /></button>
+        <div className="rg-run-btns" onClick={(e) => e.stopPropagation()}>
+          {run.url && <a className="rg-icon-btn" href={run.url} target="_blank" rel="noreferrer" title="Open in Jenkins"><ExternalLink size={14} /></a>}
+          {isLocal && (
+            <button type="button" className="rg-icon-btn" onClick={() => setOpen((o) => !o)} title="Toggle log">
+              {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+          )}
+          <button type="button" className="rg-icon-btn danger" onClick={() => onStop(run)} title="Stop"><Square size={13} /></button>
+        </div>
       </div>
-      {open && run.source === 'local' && <LogTail runId={run.id} />}
+      <div className={`rg-progress ${waiting ? 'indeterminate' : ''} ${over ? 'over' : ''}`}><i style={{ width: `${pct}%` }} /></div>
+      <div className="rg-progress-txt">
+        {waiting ? 'In the Jenkins queue' : over ? `Taking longer than usual (~${dur(est)})` : `~${dur(est - elapsed)} left`}
+      </div>
+      {open && isLocal && <LogTail text={log} />}
     </div>
   );
 };
 
-const LivePanel = ({ now, feed, onStop, onDequeue, onStopAll, sourceFilter, setSourceFilter }) => {
+const LivePanel = ({ now, avg, feed, onStop, onDequeue, onStopAll, onOpenRun, sourceFilter, setSourceFilter }) => {
   const [tab, setTab] = useState('live');
   const keep = (r) => sourceFilter === 'all' || r.source === sourceFilter;
   const active = feed.active.filter(keep);
   const queued = feed.queued.filter(keep);
-  const done = feed.done.filter(keep).slice(0, 60);
+  const done = feed.done.filter(keep).slice(0, 80);
   const liveCount = active.length + queued.length;
 
   return (
@@ -102,10 +127,10 @@ const LivePanel = ({ now, feed, onStop, onDequeue, onStopAll, sourceFilter, setS
             </div>
           )}
           {active.length > 0 && <div className="rg-sub">Running</div>}
-          {active.map((r) => <ActiveRow key={r.key} run={r} onStop={onStop} now={now} />)}
+          {active.map((r) => <ActiveRow key={r.key} run={r} onStop={onStop} now={now} avg={avg} onOpen={onOpenRun} />)}
           {queued.length > 0 && (
             <div className="rg-sub">
-              Queued <span className="rg-muted">({queued.length})</span>
+              Queued <span className="rg-muted">({queued.length} · ~{dur(queued.reduce((n, q) => n + estimateFor(avg, q.source, q.spec), 0))} of work)</span>
             </div>
           )}
           {queued.map((r) => (
@@ -114,7 +139,7 @@ const LivePanel = ({ now, feed, onStop, onDequeue, onStopAll, sourceFilter, setS
                 <StatusDot status="queued" />
                 <div className="rg-run-body">
                   <div className="rg-run-title" title={r.spec}>{specName(r.spec)}</div>
-                  <div className="rg-run-meta"><SourceBadge source={r.source} /><span>queued {ago(r.startedAt)}</span></div>
+                  <div className="rg-run-meta"><SourceBadge source={r.source} /><span>queued {ago(r.startedAt)}</span>{r.env && <span className="rg-muted">{r.env}</span>}</div>
                 </div>
                 <button type="button" className="rg-icon-btn" onClick={() => onDequeue(r)} title="Remove from queue"><X size={14} /></button>
               </div>
@@ -131,25 +156,29 @@ const LivePanel = ({ now, feed, onStop, onDequeue, onStopAll, sourceFilter, setS
       {tab === 'recent' && (
         <div className="rg-panel-body">
           {done.length === 0 && <div className="rg-empty"><History size={22} /><div>No runs yet</div></div>}
-          {done.map((r) => (
-            <div key={r.key} className="rg-run">
-              <div className="rg-run-main">
-                <StatusDot status={r.status} />
-                <div className="rg-run-body">
-                  <div className="rg-run-title" title={r.spec}>{specName(r.spec)}</div>
-                  <div className="rg-run-meta">
-                    <SourceBadge source={r.source} />
-                    <span className={`rg-status-txt rg-st-${r.status}`}>{r.status}</span>
-                    {r.stats && <span>{r.stats.passing}/{r.stats.tests} passed</span>}
-                    {r.duration ? <span>{dur(r.duration)}</span> : null}
-                    <span className="rg-muted">{ago(r.at)}</span>
+          {done.map((r) => {
+            const shots = r.source === 'local' ? (r.raw?.screenshots || []).length : (r.raw?.artifacts || []).filter((a) => /\.(png|jpe?g)$/i.test(a.name)).length;
+            return (
+              <button key={r.key} type="button" className="rg-run rg-run-btn" onClick={() => onOpenRun(r, false)}>
+                <div className="rg-run-main">
+                  <StatusDot status={r.status} />
+                  <div className="rg-run-body">
+                    <div className="rg-run-title" title={r.spec}>{specName(r.spec)}</div>
+                    <div className="rg-run-meta">
+                      <SourceBadge source={r.source} />
+                      <span className={`rg-status-txt rg-st-${r.status}`}>{r.status}</span>
+                      {r.stats && <span>{r.stats.passing}/{r.stats.tests} passed</span>}
+                      {r.duration ? <span>{dur(r.duration)}</span> : null}
+                      {shots > 0 && <span><Image size={11} /> {shots}</span>}
+                      <span className="rg-muted">{ago(r.at)}</span>
+                    </div>
+                    {r.cases && r.cases.length > 0 && <div className="rg-run-cases">{r.cases.slice(0, 6).join(' · ')}{r.cases.length > 6 ? ` +${r.cases.length - 6}` : ''}</div>}
                   </div>
-                  {r.cases && r.cases.length > 0 && <div className="rg-run-cases">{r.cases.slice(0, 6).join(' · ')}{r.cases.length > 6 ? ` +${r.cases.length - 6}` : ''}</div>}
+                  <ChevronRight size={14} className="rg-muted" />
                 </div>
-                {r.url && <a className="rg-icon-btn" href={r.url} target="_blank" rel="noreferrer" title="Open build"><ExternalLink size={14} /></a>}
-              </div>
-            </div>
-          ))}
+              </button>
+            );
+          })}
         </div>
       )}
     </aside>

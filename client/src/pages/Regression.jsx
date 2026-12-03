@@ -1,22 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Laptop, Server, Play, Terminal, Search, X, CheckCircle2, XCircle, Activity, Layers, Gauge, RefreshCw, Copy, AlertTriangle } from 'lucide-react';
+import { Laptop, Server, Play, Terminal, Search, X, Activity, Layers, Gauge, RefreshCw, Copy, AlertTriangle, Bookmark, BookmarkPlus, Zap } from 'lucide-react';
 import { useToast } from '../contexts/ToastContext';
 import { showConfirm, showPrompt } from '../utils/Alerts';
 import CopyCommandsModal from './cypress-runner/CopyCommandsModal';
 import LivePanel from './regression/LivePanel';
-import { CATS, JENKINS_CAT, latestLocalByCase, latestJenkinsByCase, caseTrends, runItems, normaliseRuns, specName, ago } from './regression/helpers';
+import CaseTable from './regression/CaseTable';
+import CaseDrawer from './regression/CaseDrawer';
+import RunDetails from './regression/RunDetails';
+import RunPreview from './regression/RunPreview';
+import {
+  CATS, JENKINS_CAT, QUICK_FILTERS, latestLocalByCase, latestJenkinsByCase, caseTrends, runItems,
+  normaliseRuns, avgDurations, caseRuns, specName,
+} from './regression/helpers';
 import './cypress-runner/CypressRunner.css';
 import './regression/Regression.css';
 
 const PREF_KEY = 'regression_prefs';
-const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch { return {}; } };
+const VIEWS_KEY = 'regression_views';
+const loadJson = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) || fallback; } catch { return fallback; } };
+const saveJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage off */ } };
+
 const RESULT_FILTERS = [
   { key: 'all', label: 'Any result' },
   { key: 'failed', label: 'Failed' },
   { key: 'passed', label: 'Passed' },
   { key: 'never', label: 'Never run' },
 ];
-const PAGE = 200;
+const GROUP_BY = [
+  { key: 'none', label: 'No grouping' },
+  { key: 'module', label: 'Group by module' },
+  { key: 'spec', label: 'Group by spec' },
+];
 // Always offered; anything extra the Jenkins job's ENVIRONMENT choice lists is added after these.
 const BASE_ENVS = ['qa', 'staging', 'prod'];
 const ENV_NOTE = {
@@ -24,42 +38,20 @@ const ENV_NOTE = {
   prod: 'Runs will hit Production. Specs create and delete devices, groups and content, so only run cases you know are safe there.',
 };
 
-// Last few runs of a case, oldest → newest; square = Jenkins, circle = local.
-const Trend = ({ runs }) => {
-  if (!runs || !runs.length) return <span className="rg-res rg-res-none">—</span>;
-  // Ambiguous build failures don't count either way.
-  const known = runs.filter((r) => r.status === 'passed' || r.status === 'failed');
-  const fails = known.filter((r) => r.status === 'failed').length;
-  const flaky = fails > 0 && fails < known.length && known.length >= 3;
-  return (
-    <span className="rg-trend" title={`${runs.length} recent run${runs.length === 1 ? '' : 's'}${flaky ? ' · mixed results' : ''}`}>
-      {runs.map((r, i) => (
-        <span key={i} className={`rg-tick rg-tick-${r.status} rg-tick-${r.source}${i === runs.length - 1 ? ' latest' : ''}`} title={`${r.source === 'local' ? 'Local' : 'Jenkins'} · ${r.status === 'buildfail' ? 'build failed (case result unknown)' : r.status} · ${ago(r.at)}`} />
-      ))}
-      {flaky && <span className="rg-flaky">flaky?</span>}
-    </span>
-  );
-};
-
-const ResultPill = ({ r }) => {
-  if (!r) return <span className="rg-res rg-res-none">—</span>;
-  return (
-    <span className={`rg-res rg-res-${r.status}`} title={r.status === 'buildfail' ? `Build failed; it ran several cases, so this case's own result is unknown · ${ago(r.at)}` : `${r.status} · ${ago(r.at)}`}>
-      {r.status === 'passed' ? <CheckCircle2 size={12} /> : (r.status === 'failed' || r.status === 'buildfail') ? <XCircle size={12} /> : null}
-      {r.status === 'buildfail' ? 'Build fail' : r.status}
-    </span>
-  );
-};
-
 const Regression = () => {
   const { showToast } = useToast();
-  const [prefs] = useState(loadPrefs);
+  const [prefs] = useState(() => loadJson(PREF_KEY, {}));
   const [target, setTarget] = useState(prefs.target || 'local');
   const [environment, setEnvironment] = useState(prefs.environment || '');
   const [trRunId, setTrRunId] = useState(prefs.trRunId || '');
   const [browser, setBrowser] = useState(prefs.browser || 'electron');
   const [headed, setHeaded] = useState(!!prefs.headed);
+  const [groupBy, setGroupBy] = useState(prefs.groupBy || 'none');
   const [environments, setEnvironments] = useState([]);
+  const [jobs, setJobs] = useState({});
+  const [testrailUrl, setTestrailUrl] = useState(null);
+  const [jiraUrl, setJiraUrl] = useState('');
+  const [bugLinks, setBugLinks] = useState({ local: {}, jenkins: {} });
 
   const [data, setData] = useState({ rows: [], e2eRoot: '' });
   const [loading, setLoading] = useState(true);
@@ -70,16 +62,19 @@ const Regression = () => {
   const [cat, setCat] = useState('all');
   const [result, setResult] = useState('all');
   const [grp, setGrp] = useState('all');
+  const [quick, setQuick] = useState(() => new Set());
+  const [views, setViews] = useState(() => loadJson(VIEWS_KEY, []));
   const [selected, setSelected] = useState(() => new Set());
-  const [more, setMore] = useState({ sig: '', n: 0 });
   const [sourceFilter, setSourceFilter] = useState('all');
   const [cmdModal, setCmdModal] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [drawerRow, setDrawerRow] = useState(null);
+  const [detail, setDetail] = useState(null); // { run, live }
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  useEffect(() => {
-    try { localStorage.setItem(PREF_KEY, JSON.stringify({ target, environment, trRunId, browser, headed })); } catch { /* storage off */ }
-  }, [target, environment, trRunId, browser, headed]);
+  useEffect(() => { saveJson(PREF_KEY, { target, environment, trRunId, browser, headed, groupBy }); }, [target, environment, trRunId, browser, headed, groupBy]);
+  useEffect(() => { saveJson(VIEWS_KEY, views); }, [views]);
 
   const loadCases = useCallback(() => {
     fetch('/api/testcases/data', { cache: 'no-store' })
@@ -104,9 +99,16 @@ const Regression = () => {
       .then((r) => r.json())
       .then((j) => {
         setEnvironments(j.environments || []);
+        setJobs(j.jobs || {});
+        setTestrailUrl(j.testrailUrl || null);
         setEnvironment((prev) => prev || j.defaultEnvironment || 'qa');
       })
       .catch(() => setEnvironment((prev) => prev || 'qa'));
+    fetch('/api/test-runs/settings').then((r) => r.json()).then((s) => setJiraUrl(s.jiraUrl || '')).catch(() => {});
+    Promise.all([
+      fetch('/api/testcases/bug-links', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+      fetch('/api/testcases/jenkins-bug-links', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+    ]).then(([l, j]) => setBugLinks({ local: l || {}, jenkins: j || {} }));
     const t = setInterval(pollRuns, 3000);
     return () => clearInterval(t);
   }, [loadCases, pollRuns]);
@@ -114,10 +116,9 @@ const Regression = () => {
   const localByCase = useMemo(() => latestLocalByCase(local.history), [local.history]);
   const jenkinsByCase = useMemo(() => latestJenkinsByCase(jenkins.history), [jenkins.history]);
   const trends = useMemo(() => caseTrends(local.history, jenkins.history), [local.history, jenkins.history]);
+  const avg = useMemo(() => avgDurations(local.history, jenkins.history), [local.history, jenkins.history]);
   const resultsFor = target === 'local' ? localByCase : jenkinsByCase;
   const feed = useMemo(() => normaliseRuns(local, jenkins), [local, jenkins]);
-
-  // A case running right now (either source) gets a live marker in the list.
   const runningSpecs = useMemo(() => new Set(feed.active.map((r) => r.spec)), [feed.active]);
   const queuedSpecs = useMemo(() => new Set(feed.queued.map((r) => r.spec)), [feed.queued]);
 
@@ -128,8 +129,12 @@ const Regression = () => {
     return c;
   }, [data.rows]);
 
+  const quickCtx = useMemo(() => ({ trends, local: localByCase, jenkins: jenkinsByCase, now }), [trends, localByCase, jenkinsByCase, now]);
+  const quickCounts = useMemo(() => Object.fromEntries(QUICK_FILTERS.map((f) => [f.key, data.rows.filter((r) => f.test(r, quickCtx)).length])), [data.rows, quickCtx]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const quicks = QUICK_FILTERS.filter((f) => quick.has(f.key));
     return data.rows.filter((r) => {
       if (cat !== 'all' && r.cat !== cat) return false;
       if (grp !== 'all' && r.grp !== grp) return false;
@@ -138,14 +143,11 @@ const Regression = () => {
         const st = res && res.status === 'buildfail' ? 'failed' : res && res.status;
         if (result === 'never' ? res : st !== result) return false;
       }
+      if (quicks.some((f) => !f.test(r, quickCtx))) return false;
       if (q && !(`${r.id} ${r.title} ${r.path} ${r.grp}`.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [data.rows, query, cat, grp, result, resultsFor]);
-
-  // Paging resets whenever the filters change.
-  const filterSig = `${query}|${cat}|${grp}|${result}`;
-  const limit = PAGE + (more.sig === filterSig ? more.n : 0);
+  }, [data.rows, query, cat, grp, result, resultsFor, quick, quickCtx]);
 
   const rowKey = (r) => `${r.id}|${r.path}`;
   const selectable = (r) => !r.commented;
@@ -158,47 +160,50 @@ const Regression = () => {
     if (next.has(k)) next.delete(k); else next.add(k);
     return next;
   });
-  const visibleSelectable = filtered.filter(selectable);
-  const allVisibleSelected = visibleSelectable.length > 0 && visibleSelectable.every((r) => selected.has(rowKey(r)));
-  const toggleAllVisible = () => setSelected((prev) => {
+  const setMany = (list, on) => setSelected((prev) => {
     const next = new Set(prev);
-    if (allVisibleSelected) visibleSelectable.forEach((r) => next.delete(rowKey(r)));
-    else visibleSelectable.forEach((r) => next.add(rowKey(r)));
+    list.forEach((r) => (on ? next.add(rowKey(r)) : next.delete(rowKey(r))));
     return next;
   });
 
-  // ── Stats: today across both sources ──
+  // ── Views ──
+  const hasFilters = query || cat !== 'all' || grp !== 'all' || result !== 'all' || quick.size > 0;
+  const clearFilters = () => { setQuery(''); setCat('all'); setGrp('all'); setResult('all'); setQuick(new Set()); };
+  const toggleQuick = (k) => setQuick((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const saveView = async () => {
+    const name = String((await showPrompt('Name this view', '')) || '').trim();
+    if (!name) return;
+    setViews((v) => [...v.filter((x) => x.name !== name), { name, query, cat, grp, result, quick: [...quick] }]);
+    showToast(`Saved view "${name}"`, 'success');
+  };
+  const applyView = (v) => { setQuery(v.query || ''); setCat(v.cat || 'all'); setGrp(v.grp || 'all'); setResult(v.result || 'all'); setQuick(new Set(v.quick || [])); };
+  const removeView = (name) => setViews((v) => v.filter((x) => x.name !== name));
+
+  // ── Stats ──
   const stats = useMemo(() => {
     const since = now - 24 * 3600 * 1000;
     const recent = feed.done.filter((d) => (d.at || 0) >= since);
     const pass = recent.filter((d) => d.status === 'passed').length;
     const fail = recent.filter((d) => d.status === 'failed').length;
-    return { runs: recent.length, rate: pass + fail ? Math.round((pass / (pass + fail)) * 100) : null, fail };
+    return { runs: recent.length, rate: pass + fail ? Math.round((pass / (pass + fail)) * 100) : null };
   }, [feed.done, now]);
 
   // ── Actions ──
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
     .then((r) => r.json().then((b) => { if (!r.ok) throw new Error(b.error || r.statusText); return b; }));
 
-  const run = async () => {
-    if (!items.length) return;
-    const caseCount = items.reduce((n, it) => n + it.cases.length, 0);
-    const where = target === 'local' ? 'this machine' : 'Jenkins';
-    const summary = `${caseCount} case${caseCount === 1 ? '' : 's'} in ${items.length} spec${items.length === 1 ? '' : 's'} on ${where} against ${environment.toUpperCase()}${trRunId ? `, results to TestRail run ${trRunId}` : ''}`;
-    if (environment === 'prod') {
-      // Production needs the environment typed out, not just a click.
-      const typed = await showPrompt(`PRODUCTION run: ${summary}. Type "prod" to confirm.`, '');
-      if (String(typed || '').trim().toLowerCase() !== 'prod') return;
-    } else if (!(await showConfirm(`Run ${summary}?`))) return;
+  const confirmRun = async () => {
+    if (!preview || !preview.length) return;
     setBusy(true);
     try {
       if (target === 'local') {
-        await post('/api/cypress/queue', { items, browser, headed, environment, testrailRunId: trRunId.trim() });
+        await post('/api/cypress/queue', { items: preview, browser, headed, environment, testrailRunId: trRunId.trim() });
       } else {
-        await post('/api/testcases/queue-jobs', { items: items.map((it) => ({ path: it.path, category: JENKINS_CAT[it.cat], cases: it.cases })), environment, runId: trRunId.trim() });
+        await post('/api/testcases/queue-jobs', { items: preview.map((it) => ({ path: it.path, category: JENKINS_CAT[it.cat], cases: it.cases })), environment, runId: trRunId.trim() });
       }
-      showToast(`Queued ${items.length} spec${items.length === 1 ? '' : 's'} on ${target === 'local' ? 'Local' : 'Jenkins'} (${environment})`, 'success');
-      setSelected(new Set());
+      showToast(`Queued ${preview.length} spec${preview.length === 1 ? '' : 's'} on ${target === 'local' ? 'Local' : 'Jenkins'} (${environment})`, 'success');
+      if (preview === items) setSelected(new Set());
+      setPreview(null);
       pollRuns();
     } catch (e) {
       showToast(`Run failed: ${e.message}`, 'error');
@@ -207,11 +212,23 @@ const Regression = () => {
     }
   };
 
-  const copyCommands = () => {
-    if (!items.length) return;
-    post('/api/cypress/commands', { items: items.map((it) => ({ path: it.path, cases: it.cases })), environment })
+  const copyCommandsFor = (list) => {
+    if (!list.length) return;
+    post('/api/cypress/commands', { items: list.map((it) => ({ path: it.path, cases: it.cases })), environment })
       .then(setCmdModal)
       .catch((e) => showToast(e.message, 'error'));
+  };
+  const copyText = (t, label) => navigator.clipboard.writeText(t).then(() => showToast(label || 'Copied', 'success')).catch(() => {});
+
+  // Rebuilds run items for a finished run so it can be queued again.
+  const rerun = (run) => {
+    const raw = run.raw || {};
+    const path = run.spec;
+    const ids = run.source === 'local' ? Object.keys(raw.caseResults || {}).map((c) => `C${c}`) : (raw.cases || []);
+    const row = data.rows.find((r) => r.path === path);
+    if (!row) { showToast('That spec is no longer in the manifest', 'error'); return; }
+    setDetail(null);
+    setPreview([{ path, cat: row.cat, cases: ids.length ? ids : data.rows.filter((r) => r.path === path && selectable(r)).map((r) => r.id) }]);
   };
 
   const stopRun = async (r) => {
@@ -233,7 +250,12 @@ const Regression = () => {
 
   const envOptions = [...new Set([...BASE_ENVS, ...environments])];
   const selCases = items.reduce((n, it) => n + it.cases.length, 0);
-  const shown = filtered.slice(0, limit);
+  const selByCat = CATS.map((c) => [c, selectedRows.filter((r) => r.cat === c && selectable(r)).length]).filter(([, n]) => n > 0);
+  const e2eLocal = target === 'local' && selByCat.some(([c]) => c === 'E2E');
+  const drawerBugs = drawerRow ? [
+    bugLinks.local[drawerRow.id] && { source: 'Local note', bugId: bugLinks.local[drawerRow.id].bugId },
+    bugLinks.jenkins[drawerRow.id] && { source: 'Jenkins note', bugId: bugLinks.jenkins[drawerRow.id].bugId },
+  ].filter(Boolean) : [];
 
   return (
     <div className="rg-page">
@@ -329,87 +351,85 @@ const Regression = () => {
               <option value="all">All modules</option>
               {groups.map((g) => <option key={g} value={g}>{g}</option>)}
             </select>
+            <select className="rg-select" value={groupBy} onChange={(e) => setGroupBy(e.target.value)} aria-label="Grouping">
+              {GROUP_BY.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
+            </select>
           </div>
 
-          <div className="rg-table-wrap">
-            <table className="rg-table">
-              <thead>
-                <tr>
-                  <th className="rg-col-check"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} aria-label="Select all shown" /></th>
-                  <th>Case</th>
-                  <th className="rg-col-spec">Spec</th>
-                  <th className="rg-col-res">Local</th>
-                  <th className="rg-col-res">Jenkins</th>
-                  <th className="rg-col-trend">Trend</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading && <tr><td colSpan={6} className="rg-empty-row">Loading cases…</td></tr>}
-                {!loading && filtered.length === 0 && <tr><td colSpan={6} className="rg-empty-row">No cases match these filters.</td></tr>}
-                {shown.map((r) => {
-                  const k = rowKey(r);
-                  const isSel = selected.has(k);
-                  const live = runningSpecs.has(r.path) ? 'running' : queuedSpecs.has(r.path) ? 'queued' : null;
-                  return (
-                    <tr key={k} className={`${isSel ? 'sel' : ''} ${r.commented ? 'dim' : ''}`} onClick={() => selectable(r) && toggle(r)}>
-                      <td className="rg-col-check" onClick={(e) => e.stopPropagation()}>
-                        <input type="checkbox" disabled={!selectable(r)} checked={isSel} onChange={() => toggle(r)} aria-label={`Select ${r.id}`} />
-                      </td>
-                      <td>
-                        <div className="rg-case">
-                          <span className="rg-case-id">{r.id}</span>
-                          <span className={`rg-cat rg-cat-${r.cat}`}>{r.cat}</span>
-                          {live && <span className={`rg-live rg-live-${live}`}>{live}</span>}
-                          {r.commented && <span className="rg-flag">commented out</span>}
-                        </div>
-                        <div className="rg-case-title" title={r.title}>{r.title}</div>
-                      </td>
-                      <td>
-                        <div className="rg-spec" title={r.path}>{specName(r.path)}</div>
-                        <div className="rg-muted small">{r.grp}</div>
-                      </td>
-                      <td className="rg-col-res"><ResultPill r={localByCase[r.id]} /></td>
-                      <td className="rg-col-res">
-                        {jenkinsByCase[r.id]?.url
-                          ? <a href={jenkinsByCase[r.id].url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}><ResultPill r={jenkinsByCase[r.id]} /></a>
-                          : <ResultPill r={jenkinsByCase[r.id]} />}
-                      </td>
-                      <td className="rg-col-trend"><Trend runs={trends[r.id]} /></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {filtered.length > limit && (
-              <button type="button" className="rg-btn ghost full" onClick={() => setMore({ sig: filterSig, n: limit })}>
-                Show more ({filtered.length - limit} left)
+          <div className="rg-chips">
+            <Zap size={13} className="rg-muted" />
+            {QUICK_FILTERS.map((f) => (
+              <button key={f.key} type="button" className={`rg-chip ${quick.has(f.key) ? 'on' : ''}`} onClick={() => toggleQuick(f.key)}>
+                {f.label} <span>{quickCounts[f.key]}</span>
               </button>
-            )}
+            ))}
+            {views.length > 0 && <span className="rg-chip-sep" />}
+            {views.map((v) => (
+              <span key={v.name} className="rg-chip rg-chip-view">
+                <button type="button" onClick={() => applyView(v)} title="Apply this saved view"><Bookmark size={11} /> {v.name}</button>
+                <button type="button" onClick={() => removeView(v.name)} aria-label={`Delete view ${v.name}`}><X size={11} /></button>
+              </span>
+            ))}
+            <span className="rg-chips-right">
+              <span className="rg-muted small">{filtered.length} shown</span>
+              {hasFilters && <button type="button" className="rg-link" onClick={clearFilters}>Clear filters</button>}
+              <button type="button" className="rg-chip" disabled={!hasFilters} onClick={saveView}><BookmarkPlus size={11} /> Save view</button>
+            </span>
           </div>
+
+          <CaseTable
+            rows={filtered} loading={loading} groupBy={groupBy} selected={selected} rowKey={rowKey} selectable={selectable}
+            onToggle={toggle} onSetMany={setMany} onOpen={setDrawerRow}
+            localByCase={localByCase} jenkinsByCase={jenkinsByCase} trends={trends} resultsFor={resultsFor}
+            runningSpecs={runningSpecs} queuedSpecs={queuedSpecs}
+          />
 
           {/* ── Selection action bar ── */}
           <div className={`rg-actionbar ${selected.size ? 'show' : ''}`}>
             <div className="rg-actionbar-info">
-              <b>{selCases}</b> case{selCases === 1 ? '' : 's'} · <b>{items.length}</b> spec{items.length === 1 ? '' : 's'}
+              <span><b>{selCases}</b> case{selCases === 1 ? '' : 's'} · <b>{items.length}</b> spec{items.length === 1 ? '' : 's'}</span>
+              {selByCat.map(([c, n]) => <span key={c} className={`rg-cat rg-cat-${c}`}>{c} {n}</span>)}
+              {e2eLocal && <span className="rg-warn-inline" title="E2E cases need a connected device and a running Appium server on this machine"><AlertTriangle size={12} /> needs device</span>}
               <button type="button" className="rg-link" onClick={() => setSelected(new Set())}>Clear</button>
             </div>
             <div className="rg-actionbar-btns">
-              <button type="button" className="rg-btn ghost" onClick={() => { navigator.clipboard.writeText(selectedRows.map((r) => r.id).join(', ')).then(() => showToast('Copied IDs', 'success')).catch(() => {}); }}>
+              <button type="button" className="rg-btn ghost" onClick={() => copyText(selectedRows.map((r) => r.id).join(', '), 'Copied IDs')}>
                 <Copy size={14} /> IDs
               </button>
-              <button type="button" className="rg-btn ghost" onClick={copyCommands} disabled={!items.length}>
+              <button type="button" className="rg-btn ghost" onClick={() => copyCommandsFor(items)} disabled={!items.length}>
                 <Terminal size={14} /> Command
               </button>
-              <button type="button" className={`rg-btn primary ${target}`} onClick={run} disabled={!items.length || busy}>
+              <button type="button" className={`rg-btn primary ${target}`} onClick={() => setPreview(items)} disabled={!items.length || busy}>
                 <Play size={14} /> Run on {target === 'local' ? 'Local' : 'Jenkins'} · {environment}
               </button>
             </div>
           </div>
         </section>
 
-        <LivePanel now={now} feed={feed} onStop={stopRun} onDequeue={dequeue} onStopAll={stopAll} sourceFilter={sourceFilter} setSourceFilter={setSourceFilter} />
+        <LivePanel
+          now={now} avg={avg} feed={feed} onStop={stopRun} onDequeue={dequeue} onStopAll={stopAll}
+          onOpenRun={(run, live) => setDetail({ run, live })} sourceFilter={sourceFilter} setSourceFilter={setSourceFilter}
+        />
       </div>
 
+      {drawerRow && (
+        <CaseDrawer
+          row={drawerRow} runs={caseRuns(drawerRow.id, feed.done)} localRes={localByCase[drawerRow.id]} jenkinsRes={jenkinsByCase[drawerRow.id]}
+          testrailUrl={testrailUrl} jiraUrl={jiraUrl} bugs={drawerBugs} target={target}
+          onClose={() => setDrawerRow(null)}
+          onRun={(r) => setPreview(runItems([r]))}
+          onCopyCommand={(r) => copyCommandsFor(runItems([r]))}
+          onOpenRun={(run) => setDetail({ run, live: false })}
+          onCopy={(t) => copyText(t)}
+        />
+      )}
+      {detail && <RunDetails run={detail.run} live={detail.live} onClose={() => setDetail(null)} onRerun={rerun} />}
+      {preview && (
+        <RunPreview
+          items={preview} target={target} environment={environment} trRunId={trRunId} browser={browser} headed={headed}
+          jobs={jobs} avg={avg} busy={busy} onConfirm={confirmRun} onClose={() => setPreview(null)}
+        />
+      )}
       {cmdModal && <CopyCommandsModal data={cmdModal} onClose={() => setCmdModal(null)} />}
     </div>
   );
