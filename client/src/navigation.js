@@ -22,6 +22,7 @@ import {
   Wrench,
   Settings,
   Bot,
+  PlayCircle,
 } from 'lucide-react';
 
 export const MAIN_NAV = [
@@ -37,6 +38,7 @@ export const MAIN_NAV = [
   { path: '/resume',         label: 'Resume Up',     icon: Briefcase },
   { path: '/csv-organizer',  label: 'CSV Organizer', icon: FileSpreadsheet },
   { path: '/ss-bucket',      label: 'SS Bucket',     icon: GalleryHorizontalEnd },
+  { path: '/regression',     label: 'Regression',    icon: PlayCircle },
   { path: '/testcase-dashboard', label: 'Jenkins Runner', icon: ListChecks },
   { path: '/cypress-runner', label: 'Cypress Runner', icon: TerminalSquare },
   { path: '/runmytcs',       label: 'RunMyTCs',      icon: Bot },

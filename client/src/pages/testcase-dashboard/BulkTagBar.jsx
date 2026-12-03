@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, PlayCircle } from 'lucide-react';
+import { X, PlayCircle, Terminal } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import { tagColorClass } from './helpers';
 
@@ -10,7 +10,7 @@ import { tagColorClass } from './helpers';
 // strips it from whichever of those cases actually has it. `onRun` is only
 // passed on the Cypress Runner page — Test Case Dashboard's run flow is a
 // separate Jenkins-queue modal, not a one-click action, so it's omitted there.
-const BulkTagBar = ({ count, existingTags, onAddTag, onRemoveTag, onRun, onClear }) => {
+const BulkTagBar = ({ count, existingTags, onAddTag, onRemoveTag, onRun, onCopyCommands, onClear }) => {
   const [draft, setDraft] = useState('');
 
   const commit = () => {
@@ -39,6 +39,11 @@ const BulkTagBar = ({ count, existingTags, onAddTag, onRemoveTag, onRun, onClear
           {onRun && (
             <button type="button" className="tcd-btn small primary" title="Queue a local Cypress run for the files containing the selected cases" onClick={onRun}>
               <PlayCircle size={12} /> Run selected
+            </button>
+          )}
+          {onCopyCommands && (
+            <button type="button" className="tcd-btn small" title="Show grepTags / spec commands for the selected cases to copy" onClick={onCopyCommands}>
+              <Terminal size={12} /> Copy command
             </button>
           )}
           {existingTags.length > 0 && (

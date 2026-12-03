@@ -10,6 +10,7 @@ import CaseTable from './testcase-dashboard/CaseTable';
 import { mergeVersionTags } from './testcase-dashboard/helpers';
 import TagModal from './testcase-dashboard/TagModal';
 import BulkTagBar from './testcase-dashboard/BulkTagBar';
+import CopyCommandsModal from './cypress-runner/CopyCommandsModal';
 import StatsBar from './testcase-dashboard/StatsBar';
 import CoverageCard from './testcase-dashboard/CoverageCard';
 import RunStatusCard from './testcase-dashboard/RunStatusCard';
@@ -18,7 +19,6 @@ import RunStatusPill from './cypress-runner/RunStatusPill';
 import LogViewer from './cypress-runner/LogViewer';
 import RunsList from './cypress-runner/RunsList';
 import Lightbox from './cypress-runner/Lightbox';
-import CyrHeroStats from './cypress-runner/CyrHeroStats';
 import CyrActivityCard from './cypress-runner/CyrActivityCard';
 import FlakySpecsCard from './cypress-runner/FlakySpecsCard';
 import BugsCard from './cypress-runner/BugsCard';
@@ -69,6 +69,7 @@ const CypressRunner = () => {
   const [selectedCases, setSelectedCases] = useState(new Set());
   const [viewMode, setViewMode] = useState(() => { try { return localStorage.getItem('cyr-view-mode') || 'ids'; } catch { return 'ids'; } });
   const changeViewMode = (m) => { setViewMode(m); try { localStorage.setItem('cyr-view-mode', m); } catch { /* storage unavailable */ } };
+  const [cmdModal, setCmdModal] = useState(null);
   const [tagModal, setTagModal] = useState(null); // { caseId, caseTitle }
   const [manifestModalOpen, setManifestModalOpen] = useState(false);
   const [trackerTab, setTrackerTab] = useState('missing');
@@ -111,6 +112,8 @@ const CypressRunner = () => {
   const [exporting, setExporting] = useState(null); // 'zip' | 'txt' | null
   const [runsHidden, setRunsHidden] = useState(() => localStorage.getItem('cyr_runs_hidden') === '1');
   const [setupCollapsed, setSetupCollapsed] = useState(() => localStorage.getItem('cyr_setup_collapsed') === '1');
+  const [overviewCollapsed, setOverviewCollapsed] = useState(() => localStorage.getItem('cyr_overview_collapsed') === '1');
+  useEffect(() => { localStorage.setItem('cyr_overview_collapsed', overviewCollapsed ? '1' : '0'); }, [overviewCollapsed]);
 
   const logCursorRef = useRef(0);
   const prevActiveIdRef = useRef(null);
@@ -572,6 +575,29 @@ const CypressRunner = () => {
     enqueuePaths(Array.from(byPath.values()));
   };
 
+  // "Copy command" in the bulk bar — same spec grouping as Run selected, but the
+  // server only builds the command lines for copying instead of queueing a run.
+  const handleCopyCommands = (items) => {
+    if (items) { requestCommands(items); return; }
+    const byPath = new Map();
+    manifestData.rows.forEach((r) => {
+      if (!selectedCases.has(r.id) || r.commented) return;
+      if (!byPath.has(r.path)) byPath.set(r.path, { path: r.path, cases: [] });
+      const it = byPath.get(r.path);
+      if (!it.cases.includes(r.id)) it.cases.push(r.id);
+    });
+    requestCommands(Array.from(byPath.values()));
+  };
+  const requestCommands = (items) => {
+    fetch('/api/cypress/commands', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: items.map(({ path, cases }) => ({ path, cases })), environment }),
+    })
+      .then((r) => r.json().then((body) => ({ ok: r.ok, body })))
+      .then(({ ok, body }) => { if (ok) setCmdModal(body); else showToast(body.error || 'Could not build commands', 'error'); })
+      .catch(() => showToast('Could not build commands', 'error'));
+  };
+
   // Applies (or removes) one tag across every currently-selected case in a
   // single request, then merges the result into local state optimistically —
   // matches how handleSetManualStatus updates state ahead of the server ack.
@@ -935,6 +961,7 @@ const CypressRunner = () => {
 
   const active = runState.active;
   const selectedCount = selectedFiles.size;
+  const idsView = manifestData.mode === 'cases' && viewMode === 'ids';
   const pendingCount = runState.queue?.length || 0;
   const canStopAll = !!active || pendingCount > 0;
 
@@ -1068,7 +1095,12 @@ const CypressRunner = () => {
             </div>
           </label>
         </div>
-        {runError && <div className="tcd-conn-banner">Couldn't pull run status: {runError}</div>}
+        {runError && (
+          <div className="tcd-conn-banner cyr-dismissible">
+            <span>Couldn't pull run status: {runError}</span>
+            <button type="button" className="cyr-icon-btn" onClick={() => setRunError(null)} aria-label="Dismiss"><X size={14} /></button>
+          </div>
+        )}
 
         <div className="cyr-actions">
           {!active ? (
@@ -1105,12 +1137,15 @@ const CypressRunner = () => {
       </div>
 
       <div className="tcd-hero">
-        <div className="tcd-hero-heading"><SlidersHorizontal size={13} /> Overview</div>
-        <CyrHeroStats manifestData={manifestData} runState={runState} />
+        <button type="button" className={`tcd-hero-heading cyr-section-toggle${overviewCollapsed ? '' : ' open'}`} onClick={() => setOverviewCollapsed((v) => !v)}>
+          <ChevronRight className="chev" size={13} /><SlidersHorizontal size={13} /> Overview
+          {overviewCollapsed && <span className="cyr-overview-summary">{manifestData.totalCases} cases · {manifestData.totalFiles} files</span>}
+        </button>
+        {!overviewCollapsed && (
         <div className="tcd-cards-row">
           <CoverageCard data={manifestData} activeCats={activeCats} onToggleCat={toggleCat} />
           <LocalRunStatusCard data={manifestData} caseResultsByPath={caseResultsByPath} statusByPath={runStatusByPath} manualStatus={effectiveManualStatus} />
-          <RunStatusCard data={manifestData} runStatus={runStatus} onFocusRunId={() => testrailRunIdInputRef.current?.focus()} />
+          {runStatus && <RunStatusCard data={manifestData} runStatus={runStatus} onFocusRunId={() => testrailRunIdInputRef.current?.focus()} />}
           <CyrActivityCard history={runState.history} />
           <FlakySpecsCard
             specs={flakySpecs}
@@ -1119,9 +1154,10 @@ const CypressRunner = () => {
           />
           <BugsCard groups={bugGroups} onFocusCase={(caseId) => { setSearchTerm(caseId); searchInputRef.current?.focus(); }} />
         </div>
+        )}
       </div>
 
-      <StatsBar data={manifestData} activeCats={activeCats} onToggleCat={toggleCat} issueFilter={issueFilter} onToggleIssue={toggleIssue} statusCounts={statusCounts} flakyCount={flakySpecCaseCount} />
+      {!idsView && <StatsBar data={manifestData} activeCats={activeCats} onToggleCat={toggleCat} issueFilter={issueFilter} onToggleIssue={toggleIssue} statusCounts={statusCounts} flakyCount={flakySpecCaseCount} />}
 
       {/* Case mode uses one tracker: the Test IDs banner + Test ID history window. */}
       {manifestData.mode !== 'cases' && (
@@ -1177,14 +1213,82 @@ const CypressRunner = () => {
       <div className={`cyr-layout${(active || !runsHidden) ? '' : ' cyr-layout-single'}${active ? ' cyr-layout-live' : ''}`}>
         <div className="cyr-col-left">
           <div className="cyr-card">
-            <h3><span className="cyr-icon-chip" style={{ '--chip-accent': 'var(--accent-cyan)' }}><ListChecks size={15} /></span> Test cases</h3>
-            {manifestData.e2eRoot && (
-              <p className="cyr-e2e-note">
-                Queued runs use the same E2E project as Test Cases: <code>{manifestData.e2eRoot}</code>
-              </p>
-            )}
+            <div className="cyr-tc-header">
+              <h3><span className="cyr-icon-chip" style={{ '--chip-accent': 'var(--accent-cyan)' }}><ListChecks size={15} /></span> Test cases</h3>
+              <span className="cyr-tc-meta" title={manifestData.e2eRoot ? `Queued runs use ${manifestData.e2eRoot}` : undefined}>
+                {manifestData.totalCases} cases · {manifestData.totalFiles} files
+              </span>
+              {manifestData.mode === 'cases' && (
+                <div className="cyr-segmented" role="tablist">
+                  <button type="button" className={viewMode === 'ids' ? 'active' : ''} onClick={() => changeViewMode('ids')} title="One row per owned test ID">Test IDs</button>
+                  <button type="button" className={viewMode === 'specs' ? 'active' : ''} onClick={() => changeViewMode('specs')} title="Owned test IDs grouped under their spec files">Specs</button>
+                </div>
+              )}
+              <span className="cyr-tc-spacer" />
+              <button
+                type="button"
+                className={`cyr-btn small cyr-history-toggle${runsHidden ? ' active' : ''}`}
+                title={runsHidden ? 'Show the Runs history panel' : 'Hide the Runs history panel — test cases expand to full width'}
+                onClick={() => setRunsHidden((v) => !v)}
+              >
+                {runsHidden ? <Eye size={12} /> : <EyeOff size={12} />}
+                {runsHidden ? 'Run history' : 'Hide run history'}
+                <span className="cyr-runs-count">{(runState.queue?.length || 0) + (runState.history?.length || 0)}</span>
+              </button>
+            </div>
+
+            <div className="cyr-tree-actions">
+              <div className="cyr-btn-group">
+                {!idsView && (
+                  <button
+                    type="button"
+                    className="cyr-btn primary small"
+                    disabled={selectedCount === 0}
+                    onClick={() => enqueuePaths(Array.from(selectedFiles.entries()).map(([path, cat]) => ({ path, cat })))}
+                  >
+                    <PlayCircle size={12} /> Queue {selectedCount > 0 ? selectedCount : ''} selected
+                    {selectedCount > 0 && <span className="cyr-eta-badge">{formatEta(animSelectedEtaMs)}</span>}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`cyr-btn small${failedFileItems.length > 0 ? ' warn' : ''}`}
+                  disabled={failedFileItems.length === 0}
+                  title={failedFileItems.length > 0 ? `Re-queue the ${failedFileItems.length} file(s) whose last run failed` : 'No files currently failing their last run'}
+                  onClick={handleRetryFailed}
+                >
+                  <RotateCcw size={12} /> Retry failed specs {failedFileItems.length > 0 ? `(${failedFileItems.length})` : ''}
+                  {failedFileItems.length > 0 && <span className="cyr-eta-badge">{formatEta(animRetryEtaMs)}</span>}
+                </button>
+              </div>
+              <div className="cyr-btn-group">
+                <button type="button" className="cyr-btn small" title="View, add, remove, and download manifest entries" onClick={() => setManifestModalOpen(true)}>
+                  <FilePlus2 size={12} /> Manifest
+                </button>
+                <button
+                  type="button"
+                  className={`cyr-btn small${manifestData.missingCases && manifestData.missingCases.length > 0 ? ' warn' : ''}`}
+                  title="Test IDs remembered from the manifest's spec files, and any that have gone missing from the codebase"
+                  onClick={() => { if (manifestData.mode === 'cases') { setHistoryOpen(true); return; } setTrackerTab('missing'); trackerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}
+                >
+                  <History size={12} /> Test ID history {manifestData.missingCases && manifestData.missingCases.length > 0 ? `(${manifestData.missingCases.length})` : ''}
+                </button>
+                {/* Test IDs view has its own CSV export on the selection bar. */}
+                {!idsView && (
+                  <button
+                    type="button"
+                    className="cyr-btn small"
+                    title={selectedCount > 0 ? 'Export local run status for the selected files' : 'Export local run status for every test case'}
+                    onClick={() => handleExportCsv(selectedCount > 0 ? 'selected' : 'all')}
+                  >
+                    <Download size={12} /> Export CSV {selectedCount > 0 ? `(${selectedCount} selected)` : '(all)'}
+                  </button>
+                )}
+              </div>
+            </div>
+
             {/* The Test IDs view has its own search; this one only drives the Specs view. */}
-            {!(manifestData.mode === 'cases' && viewMode === 'ids') && (
+            {!idsView && (
             <div className="cyr-search-row">
               <Search size={14} className="cyr-search-icon" />
               <input
@@ -1196,67 +1300,6 @@ const CypressRunner = () => {
               />
             </div>
             )}
-            <div className="cyr-tree-actions">
-              <span className="cyr-sub" style={{ margin: 0 }}>{manifestData.totalCases} test cases across {manifestData.totalFiles} files</span>
-              <button
-                type="button"
-                className="cyr-btn primary small"
-                disabled={selectedCount === 0}
-                onClick={() => enqueuePaths(Array.from(selectedFiles.entries()).map(([path, cat]) => ({ path, cat })))}
-              >
-                Queue {selectedCount > 0 ? selectedCount : ''} selected
-                {selectedCount > 0 && <span className="cyr-eta-badge">{formatEta(animSelectedEtaMs)}</span>}
-              </button>
-              <button
-                type="button"
-                className={`cyr-btn small${failedFileItems.length > 0 ? ' warn' : ''}`}
-                disabled={failedFileItems.length === 0}
-                title={failedFileItems.length > 0 ? `Re-queue the ${failedFileItems.length} file(s) whose last run failed` : 'No files currently failing their last run'}
-                onClick={handleRetryFailed}
-              >
-                <RotateCcw size={12} /> Retry failed {failedFileItems.length > 0 ? `(${failedFileItems.length})` : ''}
-                {failedFileItems.length > 0 && <span className="cyr-eta-badge">{formatEta(animRetryEtaMs)}</span>}
-              </button>
-              {manifestData.mode === 'cases' && (
-                <>
-                  <button type="button" className={`cyr-btn small${viewMode === 'ids' ? ' active' : ''}`} onClick={() => changeViewMode('ids')} title="One row per owned test ID">Test IDs</button>
-                  <button type="button" className={`cyr-btn small${viewMode === 'specs' ? ' active' : ''}`} onClick={() => changeViewMode('specs')} title="Owned test IDs grouped under their spec files">Specs</button>
-                </>
-              )}
-              <button type="button" className="cyr-btn small" title="View, add, remove, and download manifest entries" onClick={() => setManifestModalOpen(true)}>
-                <FilePlus2 size={12} /> Manifest
-              </button>
-              <button
-                type="button"
-                className={`cyr-btn small${manifestData.missingCases && manifestData.missingCases.length > 0 ? ' warn' : ''}`}
-                title="Test IDs remembered from the manifest's spec files, and any that have gone missing from the codebase"
-                onClick={() => { if (manifestData.mode === 'cases') { setHistoryOpen(true); return; } setTrackerTab('missing'); trackerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}
-              >
-                <History size={12} /> Test ID history {manifestData.missingCases && manifestData.missingCases.length > 0 ? `(${manifestData.missingCases.length})` : ''}
-              </button>
-              <button type="button" className="cyr-btn small" title="Export local run status for every test case" onClick={() => handleExportCsv('all')}>
-                <Download size={12} /> Export CSV (all)
-              </button>
-              <button
-                type="button"
-                className="cyr-btn small"
-                title="Export local run status for the selected files only"
-                disabled={selectedCount === 0}
-                onClick={() => handleExportCsv('selected')}
-              >
-                <Download size={12} /> Export CSV ({selectedCount > 0 ? selectedCount : '0'} selected)
-              </button>
-              <button
-                type="button"
-                className={`cyr-btn small cyr-history-toggle${runsHidden ? ' active' : ''}`}
-                title={runsHidden ? 'Show the Runs history panel' : 'Hide the Runs history panel — test cases expand to full width'}
-                onClick={() => setRunsHidden((v) => !v)}
-              >
-                {runsHidden ? <Eye size={12} /> : <EyeOff size={12} />}
-                {runsHidden ? 'Show run history' : 'Hide run history'}
-                <span className="cyr-runs-count">{(runState.queue?.length || 0) + (runState.history?.length || 0)}</span>
-              </button>
-            </div>
             {manifestData.mode === 'cases' && viewMode === 'ids' ? (
               <CaseTable
                 storageKey="cyr-case-table"
@@ -1267,6 +1310,7 @@ const CypressRunner = () => {
                 runTarget="local"
                 environment={environment}
                 onRunCases={(items) => enqueuePaths(items)}
+                onCopyCommands={handleCopyCommands}
                 onOpenHistory={() => setHistoryOpen(true)}
                 showToast={showToast}
                 refreshKey={manifestData.generatedAt}
@@ -1279,6 +1323,7 @@ const CypressRunner = () => {
                 onAddTag={(tag) => handleBulkTag('add', tag)}
                 onRemoveTag={(tag) => handleBulkTag('remove', tag)}
                 onRun={handleRunSelectedCases}
+                onCopyCommands={() => handleCopyCommands()}
                 onClear={() => setSelectedCases(new Set())}
               />
             )}
@@ -1453,6 +1498,7 @@ const CypressRunner = () => {
         />
       )}
 
+      {cmdModal && <CopyCommandsModal data={cmdModal} onClose={() => setCmdModal(null)} />}
       {tagModal && (
         <TagModal
           caseId={tagModal.caseId}

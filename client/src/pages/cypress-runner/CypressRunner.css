@@ -637,3 +637,32 @@ a.cyr-trk-id:hover { text-decoration: underline; }
   .cyr-trk-row-actions { opacity: 1; }
 }
 .cyr-run-label { display: inline-block; margin-right: 0.4rem; padding: 0 0.35rem; border-radius: 4px; font-size: 0.68rem; color: var(--accent-purple); border: 1px solid color-mix(in srgb, var(--accent-purple) 50%, transparent); }
+
+/* Copy-command modal */
+.cyr-cmd-modal { max-width: 900px; width: 92vw; max-height: 85vh; overflow-y: auto; }
+.cyr-cmd-block { margin-bottom: 0.75rem; }
+.cyr-cmd-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--text-secondary); margin-bottom: 0.25rem; word-break: break-all; }
+.cyr-cmd-text { margin: 0; padding: 0.5rem 0.65rem; background: var(--bg-tertiary, rgba(0,0,0,0.25)); border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; user-select: all; }
+
+/* Test cases header + grouped toolbar */
+.cyr-tc-header { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.cyr-tc-header h3 { margin: 0; }
+.cyr-tc-meta { font-size: 0.78rem; color: var(--text-muted); }
+.cyr-tc-spacer { flex: 1; }
+.cyr-segmented { display: inline-flex; border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; }
+.cyr-segmented button { background: transparent; border: 0; padding: 0.3rem 0.8rem; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer; }
+.cyr-segmented button + button { border-left: 1px solid var(--border-color); }
+.cyr-segmented button.active { background: var(--accent-cyan); color: #fff; font-weight: 600; }
+.cyr-btn-group { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.cyr-tree-actions { padding-bottom: 0.7rem; border-bottom: 1px dashed var(--border-color); }
+
+/* Collapsible Overview heading */
+.cyr-section-toggle { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.cyr-section-toggle .chev { transition: transform 0.15s; }
+.cyr-section-toggle.open .chev { transform: rotate(90deg); }
+.cyr-overview-summary { text-transform: none; letter-spacing: 0; font-weight: 500; margin-left: 0.4rem; }
+
+/* Dismissible banner */
+.cyr-dismissible { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
+.cyr-icon-btn { background: none; border: 0; color: inherit; cursor: pointer; padding: 0.15rem; display: inline-flex; opacity: 0.7; }
+.cyr-icon-btn:hover { opacity: 1; }

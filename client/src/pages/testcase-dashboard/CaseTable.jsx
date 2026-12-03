@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Play, Copy, Download, X, RefreshCw, History, CheckCheck, ExternalLink, CloudDownload, Save, Trash2 } from 'lucide-react';
+import { Play, Copy, Terminal, Download, X, RefreshCw, History, CheckCheck, ExternalLink, CloudDownload, Save, Trash2 } from 'lucide-react';
 import CaseDetailDrawer from './CaseDetailDrawer';
 import RunPreviewModal from './RunPreviewModal';
 import { showPrompt, showConfirm } from '../../utils/Alerts';
@@ -44,6 +44,8 @@ const FLAGS = [
   }],
   ['retired', 'Retired', (c) => !!c.retired],
 ];
+// Flags already shown as stat boxes above the filters — not repeated as chips.
+const STAT_FLAGS = ['moved', 'missing', 'flaky', 'never', 'shared', 'multi'];
 const SORTS = {
   id: (a, b) => a.id.localeCompare(b.id),
   title: (a, b) => a.title.localeCompare(b.title),
@@ -62,7 +64,7 @@ const PAGE = 150;
 // Test-ID view shared by Jenkins Runner and Cypress Runner (case mode). The
 // page supplies how a case's status is decided (TestRail run / manual / local)
 // and what "run" means (Jenkins build vs local queue).
-const CaseTable = ({ storageKey, statusOf, statusSource, testrailUrl, onRunCases, runLabel, runTarget = 'local', environment, onOpenHistory, showToast, refreshKey }) => {
+const CaseTable = ({ storageKey, statusOf, statusSource, testrailUrl, onRunCases, runLabel, runTarget = 'local', environment, onOpenHistory, showToast, refreshKey, onCopyCommands }) => {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [filters, setFilters] = useState(() => {
@@ -310,7 +312,7 @@ const CaseTable = ({ storageKey, statusOf, statusSource, testrailUrl, onRunCases
             {s === 'none' ? 'No status' : s[0].toUpperCase() + s.slice(1)} <b>{stats[s] || 0}</b>
           </span>
         ))}
-        {['moved', 'missing', 'flaky', 'never', 'shared', 'multi'].map((k) => (
+        {STAT_FLAGS.map((k) => (
           <span key={k} className={`ct-stat f-${k}${filters.flags.includes(k) ? ' active' : ''}`} onClick={() => toggleIn('flags', k)}>
             {FLAGS.find(([x]) => x === k)[1]} <b>{stats[k]}</b>
           </span>
@@ -400,7 +402,7 @@ const CaseTable = ({ storageKey, statusOf, statusSource, testrailUrl, onRunCases
           <span key={cat} className={`ct-chip${filters.cats.includes(cat) ? ' on' : ''}`} style={filters.cats.includes(cat) ? undefined : { color: CAT_COLOR[cat], borderColor: CAT_COLOR[cat] }} onClick={() => toggleIn('cats', cat)}>{CAT_LABELS[cat]}</span>
         ))}
         <span className="ct-muted" style={{ fontSize: '0.74rem' }}>|</span>
-        {FLAGS.map(([k, label]) => (
+        {FLAGS.filter(([k]) => !STAT_FLAGS.includes(k)).map(([k, label]) => (
           <span key={k} className={`ct-chip${filters.flags.includes(k) ? ' on' : ''}`} onClick={() => toggleIn('flags', k)}>{label} ({stats[k]})</span>
         ))}
       </div>
@@ -419,6 +421,12 @@ const CaseTable = ({ storageKey, statusOf, statusSource, testrailUrl, onRunCases
         <button type="button" className="tcd-btn" disabled={!filtered.length} onClick={() => { copyText((selected.size ? selectedCases : filtered).map((c) => c.id).join(', ')); if (showToast) showToast('Copied IDs', 'success'); }}>
           <Copy size={13} /> Copy IDs
         </button>
+        {onCopyCommands && (
+          <button type="button" className="tcd-btn" disabled={!runnable(selectedCases).length} onClick={() => onCopyCommands(caseRunItems(runnable(selectedCases)))}
+            title="grepTags / spec commands for the selected cases, to copy and run yourself">
+            <Terminal size={13} /> Copy command
+          </button>
+        )}
         <button type="button" className="tcd-btn" disabled={!filtered.length} onClick={() => exportCsv(selected.size ? selectedCases : filtered)}>
           <Download size={13} /> CSV
         </button>

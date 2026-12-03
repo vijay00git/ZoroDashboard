@@ -643,6 +643,39 @@ module.exports = function register(app, ctx) {
     // Debug: launches `cypress open` (interactive — keeps the full command log
     // and time-travel snapshots) on the manifest project, pre-filtered to the
     // given cases + their setup blocks. You click the spec in the window it opens.
+    // Copy-command: builds ready-to-paste `npx cypress run` lines (per spec, combined,
+    // tags-only) for the selected cases, using the same grepTags as a real run.
+    app.post('/api/cypress/commands', (req, res) => {
+        const { items, environment } = req.body || {};
+        if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'No cases selected' });
+        const env = environment && /^[\w-]+$/.test(environment) ? environment : 'qa';
+        const q = (s) => `"${s}"`;
+        const build = (grepTags, spec, extra) => {
+            const envParts = [`configFile=${env}`, `grepTags=${q(grepTags)}`, 'grepOmitFiltered=true'].concat(extra || []);
+            return `npx cypress run --reporter spec --env ${envParts.join(',')}` + (spec ? ` --spec ${q(spec)}` : '');
+        };
+        const perSpec = [];
+        const allTags = new Set();
+        items.forEach(({ path: spec, cases }) => {
+            const grepTags = tcdGrepTagsFor(tcdParseCaseIds(cases || []), spec);
+            if (!grepTags) return;
+            grepTags.split(' ').forEach((t) => allTags.add(t));
+            perSpec.push({ spec, cases, grepTags, command: build(grepTags, spec) });
+        });
+        if (perSpec.length === 0) return res.status(400).json({ error: 'No runnable cases in the selection' });
+        const tagStr = [...allTags].sort((a, b) => (a.startsWith('@C') === b.startsWith('@C') ? a.localeCompare(b) : a.startsWith('@C') ? -1 : 1)).join(' ');
+        const specs = perSpec.map((p) => p.spec);
+        res.json({
+            cwd: TCD_E2E_ROOT,
+            environment: env,
+            grepTags: tagStr,
+            specs,
+            combined: build(tagStr, specs.join(',')),
+            tagsOnly: build(tagStr, null, ['grepFilterSpecs=true']),
+            perSpec,
+        });
+    });
+
     let cyrOpenChild = null;
     app.post('/api/cypress/open', (req, res) => {
         const { specPath, cases, environment } = req.body || {};
