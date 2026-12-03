@@ -144,16 +144,30 @@ module.exports = function register(app, ctx) {
             status_id: resultMap[caseId],
             comment: `Local Cypress run ${cyrRunId}`,
         }));
-        return tcdHttpRequest(`${url}/index.php?/api/v2/add_results_for_cases/${testrailRunId}`, {
+        const body = JSON.stringify({ results: results.map(trWithQualityRating) });
+        // TestRail is often slow; a single 15s try was losing whole runs' results.
+        // Retry timeouts, network errors, 429 and 5xx with a longer timeout each time.
+        const attempt = (n) => tcdHttpRequest(`${url}/index.php?/api/v2/add_results_for_cases/${testrailRunId}`, {
             method: 'POST',
             headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ results: results.map(trWithQualityRating) }),
+            body,
+            timeoutMs: 45000,
         }).then((res) => {
             if (res.statusCode < 200 || res.statusCode >= 300) {
-                throw new Error(`TestRail ${res.statusCode}: ${res.body.slice(0, 300)}`);
+                const err = new Error(`TestRail ${res.statusCode}: ${res.body.slice(0, 300)}`);
+                err.retryable = res.statusCode === 429 || res.statusCode >= 500;
+                throw err;
             }
             return results.length;
+        }).catch((err) => {
+            const retryable = err.retryable !== false && (err.retryable || !/^TestRail \d/.test(err.message));
+            if (n >= 3 || !retryable) {
+                if (n > 1) err.message = `${err.message} (after ${n} attempts)`;
+                throw err;
+            }
+            return new Promise((r) => setTimeout(r, n * 10000)).then(() => attempt(n + 1));
         });
+        return attempt(1);
     }
 
     // Client-supplied (manual sync button) result maps are validated before
