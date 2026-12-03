@@ -74,10 +74,12 @@
 .rg-kpi.warn > svg { color: var(--accent-orange); }
 
 /* ── Main layout ── */
-.rg-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 1rem; align-items: start; }
-@media (max-width: 1150px) { .rg-main { grid-template-columns: 1fr; } }
+/* Both columns share one height so the live panel never leaves a gap beside a long case list. */
+.rg-main { --rg-col-h: max(520px, calc(100vh - var(--header-h) - 290px)); display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 1rem; align-items: start; }
+@media (max-width: 1150px) { .rg-main { grid-template-columns: 1fr; } .rg-panel { position: static; height: 420px; } }
 
 .rg-cases {
+  height: var(--rg-col-h);
   position: relative; display: flex; flex-direction: column; min-width: 0;
   border-radius: var(--radius-lg); border: 1px solid var(--border-color); background: var(--rg-card); box-shadow: var(--card-shadow);
 }
@@ -99,7 +101,7 @@
 .rg-pills button.on { background: var(--bg-secondary); color: var(--text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.25); }
 
 /* ── Table ── */
-.rg-table-wrap { max-height: calc(100vh - 340px); min-height: 320px; overflow: auto; padding-bottom: 4.5rem; }
+.rg-table-wrap { flex: 1; min-height: 0; overflow: auto; padding-bottom: 4.5rem; }
 .rg-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 0.8rem; }
 .rg-col-spec { width: 30%; }
 .rg-table thead th {
@@ -179,7 +181,7 @@
 /* ── Live panel ── */
 .rg-panel {
   position: sticky; top: calc(var(--header-h) + 1rem); display: flex; flex-direction: column;
-  max-height: calc(100vh - var(--header-h) - 2rem); border-radius: var(--radius-lg);
+  height: var(--rg-col-h); border-radius: var(--radius-lg);
   border: 1px solid var(--border-color); background: var(--rg-card); box-shadow: var(--card-shadow); overflow: hidden;
 }
 .rg-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.7rem 0.85rem; border-bottom: 1px solid var(--border-color); }
@@ -190,7 +192,8 @@
 }
 .rg-tabs button.on { background: var(--bg-tertiary); color: var(--text-primary); }
 .rg-count { font: 700 0.66rem var(--font-mono); padding: 0 6px; border-radius: 999px; background: var(--accent-green); color: var(--bg-primary); }
-.rg-panel-body { overflow-y: auto; padding-bottom: 0.5rem; }
+.rg-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 0.5rem; }
+.rg-panel-body:has(> .rg-empty:only-child) { display: flex; align-items: center; justify-content: center; }
 .rg-sub { padding: 0.7rem 0.95rem 0.3rem; font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
 .rg-empty { display: flex; flex-direction: column; align-items: center; gap: 0.35rem; padding: 2.5rem 1rem; color: var(--text-secondary); font-size: 0.82rem; }
 .rg-empty > svg { color: var(--text-muted); margin-bottom: 0.25rem; }
@@ -236,3 +239,26 @@
 .rg-tick-blocked, .rg-tick-retest, .rg-tick-aborted { background: var(--accent-orange); }
 .rg-trend .rg-tick.latest { outline: 1px solid color-mix(in srgb, var(--text-primary) 40%, transparent); outline-offset: 1px; }
 .rg-flaky { margin-left: 4px; font-size: 0.62rem; font-weight: 700; color: var(--accent-yellow); }
+
+/* ── Environment picker ── */
+.rg-env { display: inline-flex; height: 32px; padding: 2px; border-radius: var(--radius-sm); background: var(--bg-tertiary); border: 1px solid var(--border-color); }
+.rg-env button {
+  --env-c: var(--accent-green);
+  border: 0; background: none; cursor: pointer; padding: 0 0.7rem; border-radius: var(--radius-xs);
+  color: var(--text-secondary); font: 600 0.76rem var(--font-sans); text-transform: uppercase; letter-spacing: 0.04em;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.rg-env button.rg-env-staging { --env-c: var(--accent-yellow); }
+.rg-env button.rg-env-prod { --env-c: var(--accent-red); }
+.rg-env button:hover { color: var(--text-primary); }
+.rg-env button.on { color: var(--env-c); background: color-mix(in srgb, var(--env-c) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--env-c) 45%, transparent); }
+
+.rg-env-note {
+  display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.65rem 1rem; border-radius: var(--radius-md); font-size: 0.8rem;
+  border: 1px solid; color: var(--text-primary);
+}
+.rg-env-note > svg { flex-shrink: 0; margin-top: 1px; }
+.rg-env-note-staging { border-color: color-mix(in srgb, var(--accent-yellow) 40%, transparent); background: color-mix(in srgb, var(--accent-yellow) 8%, transparent); }
+.rg-env-note-staging > svg { color: var(--accent-yellow); }
+.rg-env-note-prod { border-color: color-mix(in srgb, var(--accent-red) 45%, transparent); background: color-mix(in srgb, var(--accent-red) 9%, transparent); }
+.rg-env-note-prod > svg { color: var(--accent-red); }

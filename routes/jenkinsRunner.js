@@ -470,11 +470,12 @@ module.exports = function register(app, ctx) {
             const json = JSON.parse(res.body);
             const defs = (json.property && json.property[0] && json.property[0].parameterDefinitions) || [];
             const envDef = defs.find((d) => d.name === 'ENVIRONMENT' && d.choices);
-            tcdEnvironmentChoicesCache = envDef ? envDef.choices : [defaultEnvironment];
+            // Only a real answer is cached; a failed or empty lookup is retried next time.
+            if (envDef) tcdEnvironmentChoicesCache = envDef.choices;
+            return envDef ? envDef.choices : [defaultEnvironment];
         } catch (e) {
-            tcdEnvironmentChoicesCache = [defaultEnvironment];
+            return [defaultEnvironment];
         }
-        return tcdEnvironmentChoicesCache;
     }
 
     // Jenkins CSRF protection issues a crumb tied to the requesting session/IP;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Laptop, Server, Play, Terminal, Search, X, CheckCircle2, XCircle, Activity, Layers, Gauge, RefreshCw, Copy } from 'lucide-react';
+import { Laptop, Server, Play, Terminal, Search, X, CheckCircle2, XCircle, Activity, Layers, Gauge, RefreshCw, Copy, AlertTriangle } from 'lucide-react';
 import { useToast } from '../contexts/ToastContext';
-import { showConfirm } from '../utils/Alerts';
+import { showConfirm, showPrompt } from '../utils/Alerts';
 import CopyCommandsModal from './cypress-runner/CopyCommandsModal';
 import LivePanel from './regression/LivePanel';
 import { CATS, JENKINS_CAT, latestLocalByCase, latestJenkinsByCase, caseTrends, runItems, normaliseRuns, specName, ago } from './regression/helpers';
@@ -17,6 +17,12 @@ const RESULT_FILTERS = [
   { key: 'never', label: 'Never run' },
 ];
 const PAGE = 200;
+// Always offered; anything extra the Jenkins job's ENVIRONMENT choice lists is added after these.
+const BASE_ENVS = ['qa', 'staging', 'prod'];
+const ENV_NOTE = {
+  staging: 'Runs will hit Staging. Devices, accounts and other test data in loadFormData.json are set up for QA, so some cases may fail for data reasons.',
+  prod: 'Runs will hit Production. Specs create and delete devices, groups and content, so only run cases you know are safe there.',
+};
 
 // Last few runs of a case, oldest → newest; square = Jenkins, circle = local.
 const Trend = ({ runs }) => {
@@ -178,7 +184,12 @@ const Regression = () => {
     if (!items.length) return;
     const caseCount = items.reduce((n, it) => n + it.cases.length, 0);
     const where = target === 'local' ? 'this machine' : 'Jenkins';
-    if (!(await showConfirm(`Run ${caseCount} case${caseCount === 1 ? '' : 's'} in ${items.length} spec${items.length === 1 ? '' : 's'} on ${where} (${environment})${trRunId ? `, results to TestRail run ${trRunId}` : ''}?`))) return;
+    const summary = `${caseCount} case${caseCount === 1 ? '' : 's'} in ${items.length} spec${items.length === 1 ? '' : 's'} on ${where} against ${environment.toUpperCase()}${trRunId ? `, results to TestRail run ${trRunId}` : ''}`;
+    if (environment === 'prod') {
+      // Production needs the environment typed out, not just a click.
+      const typed = await showPrompt(`PRODUCTION run: ${summary}. Type "prod" to confirm.`, '');
+      if (String(typed || '').trim().toLowerCase() !== 'prod') return;
+    } else if (!(await showConfirm(`Run ${summary}?`))) return;
     setBusy(true);
     try {
       if (target === 'local') {
@@ -186,7 +197,7 @@ const Regression = () => {
       } else {
         await post('/api/testcases/queue-jobs', { items: items.map((it) => ({ path: it.path, category: JENKINS_CAT[it.cat], cases: it.cases })), environment, runId: trRunId.trim() });
       }
-      showToast(`Queued ${items.length} spec${items.length === 1 ? '' : 's'} on ${target === 'local' ? 'Local' : 'Jenkins'}`, 'success');
+      showToast(`Queued ${items.length} spec${items.length === 1 ? '' : 's'} on ${target === 'local' ? 'Local' : 'Jenkins'} (${environment})`, 'success');
       setSelected(new Set());
       pollRuns();
     } catch (e) {
@@ -220,6 +231,7 @@ const Regression = () => {
     Promise.allSettled(calls).then(() => { showToast('Stopping all', 'success'); pollRuns(); });
   };
 
+  const envOptions = [...new Set([...BASE_ENVS, ...environments])];
   const selCases = items.reduce((n, it) => n + it.cases.length, 0);
   const shown = filtered.slice(0, limit);
 
@@ -241,12 +253,17 @@ const Regression = () => {
             </button>
             <span className={`rg-switch-thumb ${target}`} />
           </div>
-          <label className="rg-field">
-            <span>Env</span>
-            <select className="rg-select" value={environment} onChange={(e) => setEnvironment(e.target.value)}>
-              {(environments.length ? environments : [environment || 'qa']).map((e) => <option key={e} value={e}>{e}</option>)}
-            </select>
-          </label>
+          <div className="rg-field">
+            <span>Environment</span>
+            <div className="rg-env" role="radiogroup" aria-label="Environment">
+              {envOptions.map((e) => (
+                <button key={e} type="button" role="radio" aria-checked={environment === e}
+                  className={`rg-env-${e} ${environment === e ? 'on' : ''}`} onClick={() => setEnvironment(e)}>
+                  {e}
+                </button>
+              ))}
+            </div>
+          </div>
           <label className="rg-field">
             <span>TestRail run</span>
             <input className="rg-input narrow" value={trRunId} onChange={(e) => setTrRunId(e.target.value.replace(/\D/g, ''))} placeholder="none" inputMode="numeric" />
@@ -267,6 +284,16 @@ const Regression = () => {
           )}
         </div>
       </header>
+
+      {ENV_NOTE[environment] && (
+        <div className={`rg-env-note rg-env-note-${environment}`} role="status">
+          <AlertTriangle size={15} />
+          <span>
+            {ENV_NOTE[environment]}
+            {environment === 'prod' && target === 'local' && ' config.prod.json has no login, so a local run uses the login from cypress.env.json.'}
+          </span>
+        </div>
+      )}
 
       {/* ── KPI strip ── */}
       <section className="rg-kpis">
@@ -374,7 +401,7 @@ const Regression = () => {
                 <Terminal size={14} /> Command
               </button>
               <button type="button" className={`rg-btn primary ${target}`} onClick={run} disabled={!items.length || busy}>
-                <Play size={14} /> Run on {target === 'local' ? 'Local' : 'Jenkins'}
+                <Play size={14} /> Run on {target === 'local' ? 'Local' : 'Jenkins'} · {environment}
               </button>
             </div>
           </div>
