@@ -179,3 +179,42 @@ export const QUICK_FILTERS = [
     return ctx.now - last > 7 * DAY;
   } },
 ];
+
+// ── Date range ──
+export const DATE_PRESETS = [
+  { key: 'all', label: 'All time' },
+  { key: 'today', label: 'Today' },
+  { key: '7d', label: 'Last 7 days' },
+  { key: '30d', label: 'Last 30 days' },
+  { key: 'custom', label: 'Custom range…' },
+];
+
+const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+const parseDay = (s) => { const [y, m, d] = String(s || '').split('-').map(Number); return y && m && d ? new Date(y, m - 1, d) : null; };
+export const toDayInput = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+// { from, to } in ms (both inclusive), or null for "all time". Custom ends are whole days.
+export function rangeBounds(range, now) {
+  if (!range || range.preset === 'all') return null;
+  const today = dayStart(new Date(now));
+  if (range.preset === 'today') return { from: today, to: Infinity };
+  if (range.preset === '7d') return { from: today - 6 * 86400000, to: Infinity };
+  if (range.preset === '30d') return { from: today - 29 * 86400000, to: Infinity };
+  const f = parseDay(range.from);
+  const t = parseDay(range.to);
+  if (!f && !t) return null;
+  return { from: f ? f.getTime() : 0, to: t ? dayStart(t) + 86400000 - 1 : Infinity };
+}
+
+export const rangeLabel = (range) => {
+  if (!range || range.preset === 'all') return '';
+  if (range.preset !== 'custom') return DATE_PRESETS.find((p) => p.key === range.preset)?.label || '';
+  const fmt = (s) => { const d = parseDay(s); return d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '…'; };
+  return `${fmt(range.from)} – ${fmt(range.to)}`;
+};
+
+// Finished runs whose end time falls inside the range.
+export const historyInRange = (history, bounds) => (!bounds ? history || [] : (history || []).filter((h) => {
+  const at = h.completedAt || h.startedAt || 0;
+  return at >= bounds.from && at <= bounds.to;
+}));

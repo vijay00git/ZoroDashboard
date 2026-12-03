@@ -430,3 +430,11 @@
 .rg-progress-txt { font-size: 0.68rem; color: var(--text-muted); }
 .rg-dot-buildfail { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent-red); }
 .rg-st-buildfail { color: color-mix(in srgb, var(--accent-red) 75%, var(--text-secondary)); }
+
+/* ── Date range ── */
+.rg-dates { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--text-secondary); }
+.rg-dates.on { color: var(--accent-primary, #6366f1); }
+.rg-dates.on .rg-select { border-color: var(--accent-primary, #6366f1); }
+.rg-dates input[type="date"] { height: 32px; padding: 0 0.5rem; width: 140px; color-scheme: light dark; }
+.rg-range-note { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; padding: 0.15rem 0.55rem; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-primary, #6366f1) 14%, transparent); color: var(--accent-primary, #6366f1); }

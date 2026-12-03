@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Laptop, Server, Play, Terminal, Search, X, Activity, Layers, Gauge, RefreshCw, Copy, AlertTriangle, Bookmark, BookmarkPlus, Zap } from 'lucide-react';
+import { Laptop, Server, Play, Terminal, Search, X, Activity, Layers, Gauge, RefreshCw, Copy, AlertTriangle, Bookmark, BookmarkPlus, Zap, CalendarRange } from 'lucide-react';
 import { useToast } from '../contexts/ToastContext';
 import { showConfirm, showPrompt } from '../utils/Alerts';
 import CopyCommandsModal from './cypress-runner/CopyCommandsModal';
@@ -11,6 +11,7 @@ import RunPreview from './regression/RunPreview';
 import {
   CATS, JENKINS_CAT, QUICK_FILTERS, latestLocalByCase, latestJenkinsByCase, caseTrends, runItems,
   normaliseRuns, avgDurations, caseRuns, specName,
+  DATE_PRESETS, rangeBounds, rangeLabel, historyInRange, toDayInput,
 } from './regression/helpers';
 import './cypress-runner/CypressRunner.css';
 import './regression/Regression.css';
@@ -63,6 +64,7 @@ const Regression = () => {
   const [result, setResult] = useState('all');
   const [grp, setGrp] = useState('all');
   const [quick, setQuick] = useState(() => new Set());
+  const [range, setRange] = useState({ preset: 'all', from: '', to: '' });
   const [views, setViews] = useState(() => loadJson(VIEWS_KEY, []));
   const [selected, setSelected] = useState(() => new Set());
   const [sourceFilter, setSourceFilter] = useState('all');
@@ -113,12 +115,17 @@ const Regression = () => {
     return () => clearInterval(t);
   }, [loadCases, pollRuns]);
 
-  const localByCase = useMemo(() => latestLocalByCase(local.history), [local.history]);
-  const jenkinsByCase = useMemo(() => latestJenkinsByCase(jenkins.history), [jenkins.history]);
-  const trends = useMemo(() => caseTrends(local.history, jenkins.history), [local.history, jenkins.history]);
+  // Results, trends and the Recent list only count runs that finished inside the chosen dates;
+  // time estimates still use all history.
+  const bounds = useMemo(() => rangeBounds(range, now), [range, now]);
+  const localHist = useMemo(() => historyInRange(local.history, bounds), [local.history, bounds]);
+  const jenkinsHist = useMemo(() => historyInRange(jenkins.history, bounds), [jenkins.history, bounds]);
+  const localByCase = useMemo(() => latestLocalByCase(localHist), [localHist]);
+  const jenkinsByCase = useMemo(() => latestJenkinsByCase(jenkinsHist), [jenkinsHist]);
+  const trends = useMemo(() => caseTrends(localHist, jenkinsHist), [localHist, jenkinsHist]);
   const avg = useMemo(() => avgDurations(local.history, jenkins.history), [local.history, jenkins.history]);
   const resultsFor = target === 'local' ? localByCase : jenkinsByCase;
-  const feed = useMemo(() => normaliseRuns(local, jenkins), [local, jenkins]);
+  const feed = useMemo(() => normaliseRuns({ ...local, history: localHist }, { ...jenkins, history: jenkinsHist }), [local, jenkins, localHist, jenkinsHist]);
   const runningSpecs = useMemo(() => new Set(feed.active.map((r) => r.spec)), [feed.active]);
   const queuedSpecs = useMemo(() => new Set(feed.queued.map((r) => r.spec)), [feed.queued]);
 
@@ -167,26 +174,31 @@ const Regression = () => {
   });
 
   // ── Views ──
-  const hasFilters = query || cat !== 'all' || grp !== 'all' || result !== 'all' || quick.size > 0;
-  const clearFilters = () => { setQuery(''); setCat('all'); setGrp('all'); setResult('all'); setQuick(new Set()); };
+  const hasFilters = query || cat !== 'all' || grp !== 'all' || result !== 'all' || quick.size > 0 || range.preset !== 'all';
+  const clearFilters = () => { setQuery(''); setCat('all'); setGrp('all'); setResult('all'); setQuick(new Set()); setRange({ preset: 'all', from: '', to: '' }); };
+  const pickPreset = (preset) => setRange((r) => {
+    if (preset !== 'custom') return { ...r, preset };
+    // Start a custom range from the last 7 days so both ends are filled in.
+    return { preset, from: r.from || toDayInput(now - 6 * 86400000), to: r.to || toDayInput(now) };
+  });
   const toggleQuick = (k) => setQuick((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const saveView = async () => {
     const name = String((await showPrompt('Name this view', '')) || '').trim();
     if (!name) return;
-    setViews((v) => [...v.filter((x) => x.name !== name), { name, query, cat, grp, result, quick: [...quick] }]);
+    setViews((v) => [...v.filter((x) => x.name !== name), { name, query, cat, grp, result, quick: [...quick], range }]);
     showToast(`Saved view "${name}"`, 'success');
   };
-  const applyView = (v) => { setQuery(v.query || ''); setCat(v.cat || 'all'); setGrp(v.grp || 'all'); setResult(v.result || 'all'); setQuick(new Set(v.quick || [])); };
+  const applyView = (v) => { setQuery(v.query || ''); setCat(v.cat || 'all'); setGrp(v.grp || 'all'); setResult(v.result || 'all'); setQuick(new Set(v.quick || [])); setRange(v.range || { preset: 'all', from: '', to: '' }); };
   const removeView = (name) => setViews((v) => v.filter((x) => x.name !== name));
 
   // ── Stats ──
   const stats = useMemo(() => {
     const since = now - 24 * 3600 * 1000;
-    const recent = feed.done.filter((d) => (d.at || 0) >= since);
+    const recent = bounds ? feed.done : feed.done.filter((d) => (d.at || 0) >= since);
     const pass = recent.filter((d) => d.status === 'passed').length;
     const fail = recent.filter((d) => d.status === 'failed').length;
     return { runs: recent.length, rate: pass + fail ? Math.round((pass / (pass + fail)) * 100) : null };
-  }, [feed.done, now]);
+  }, [feed.done, now, bounds]);
 
   // ── Actions ──
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
@@ -324,7 +336,7 @@ const Regression = () => {
         <div className="rg-kpi"><RefreshCw size={16} /><div><b>{feed.queued.length}</b><span>Queued</span></div></div>
         <div className={`rg-kpi ${stats.rate !== null && stats.rate < 80 ? 'warn' : 'ok'}`}>
           <Gauge size={16} />
-          <div><b>{stats.rate === null ? '—' : `${stats.rate}%`}</b><span>Spec pass rate · 24h ({stats.runs} runs)</span></div>
+          <div><b>{stats.rate === null ? '—' : `${stats.rate}%`}</b><span>Spec pass rate · {bounds ? rangeLabel(range) : '24h'} ({stats.runs} runs)</span></div>
         </div>
       </section>
 
@@ -345,7 +357,7 @@ const Regression = () => {
               ))}
             </div>
             <select className="rg-select" value={result} onChange={(e) => setResult(e.target.value)} title={`Last ${target === 'local' ? 'local' : 'Jenkins'} result`}>
-              {RESULT_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label} ({target === 'local' ? 'local' : 'Jenkins'})</option>)}
+              {RESULT_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.key === 'never' && bounds ? 'Not run in range' : f.label} ({target === 'local' ? 'local' : 'Jenkins'})</option>)}
             </select>
             <select className="rg-select" value={grp} onChange={(e) => setGrp(e.target.value)}>
               <option value="all">All modules</option>
@@ -354,6 +366,21 @@ const Regression = () => {
             <select className="rg-select" value={groupBy} onChange={(e) => setGroupBy(e.target.value)} aria-label="Grouping">
               {GROUP_BY.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
             </select>
+            <div className={`rg-dates ${range.preset !== 'all' ? 'on' : ''}`} title="Only count results from runs that finished in these dates">
+              <CalendarRange size={14} />
+              <select className="rg-select" value={range.preset} onChange={(e) => pickPreset(e.target.value)} aria-label="Results date range">
+                {DATE_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.key === 'all' ? 'Results: all time' : p.label}</option>)}
+              </select>
+              {range.preset === 'custom' && (
+                <>
+                  <input type="date" className="rg-input" value={range.from} max={range.to || toDayInput(now)}
+                    onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} aria-label="From date" />
+                  <span className="rg-muted small">to</span>
+                  <input type="date" className="rg-input" value={range.to} min={range.from || undefined} max={toDayInput(now)}
+                    onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} aria-label="To date" />
+                </>
+              )}
+            </div>
           </div>
 
           <div className="rg-chips">
@@ -371,6 +398,7 @@ const Regression = () => {
               </span>
             ))}
             <span className="rg-chips-right">
+              {bounds && <span className="rg-range-note"><CalendarRange size={11} /> Results from {rangeLabel(range)} · {localHist.length + jenkinsHist.length} runs</span>}
               <span className="rg-muted small">{filtered.length} shown</span>
               {hasFilters && <button type="button" className="rg-link" onClick={clearFilters}>Clear filters</button>}
               <button type="button" className="rg-chip" disabled={!hasFilters} onClick={saveView}><BookmarkPlus size={11} /> Save view</button>
