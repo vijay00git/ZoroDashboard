@@ -23,6 +23,7 @@ const saveJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); }
 
 const RESULT_FILTERS = [
   { key: 'all', label: 'Any result' },
+  { key: 'run', label: 'Run (all but untested)' },
   { key: 'failed', label: 'Failed' },
   { key: 'passed', label: 'Passed' },
   { key: 'never', label: 'Never run' },
@@ -148,13 +149,31 @@ const Regression = () => {
       if (result !== 'all') {
         const res = resultsFor[r.id];
         const st = res && res.status === 'buildfail' ? 'failed' : res && res.status;
-        if (result === 'never' ? res : st !== result) return false;
+        if (result === 'run') { if (!res || st === 'untested') return false; } else if (result === 'never' ? res : st !== result) return false;
       }
       if (quicks.some((f) => !f.test(r, quickCtx))) return false;
       if (q && !(`${r.id} ${r.title} ${r.path} ${r.grp}`.toLowerCase().includes(q))) return false;
       return true;
     });
   }, [data.rows, query, cat, grp, result, resultsFor, quick, quickCtx]);
+
+  // Counts for whatever the filters currently show: results on the chosen target, and categories.
+  const summary = useMemo(() => {
+    const s = { total: filtered.length, passed: 0, failed: 0, untested: 0, other: 0, never: 0, cats: {} };
+    CATS.forEach((c) => { s.cats[c] = 0; });
+    filtered.forEach((r) => {
+      const st = resultsFor[r.id]?.status;
+      if (!st) s.never += 1;
+      else if (st === 'passed') s.passed += 1;
+      else if (st === 'failed' || st === 'buildfail') s.failed += 1;
+      else if (st === 'untested') s.untested += 1;
+      else s.other += 1;
+      if (r.cat in s.cats) s.cats[r.cat] += 1;
+    });
+    return s;
+  }, [filtered, resultsFor]);
+  const [showSummary, setShowSummary] = useState(() => { try { return localStorage.getItem('rg-summary') !== '0'; } catch { return true; } });
+  const toggleSummary = () => setShowSummary((v) => { try { localStorage.setItem('rg-summary', v ? '0' : '1'); } catch { /* storage unavailable */ } return !v; });
 
   const rowKey = (r) => `${r.id}|${r.path}`;
   const selectable = (r) => !r.commented;
@@ -357,7 +376,7 @@ const Regression = () => {
               ))}
             </div>
             <select className="rg-select" value={result} onChange={(e) => setResult(e.target.value)} title={`Last ${target === 'local' ? 'local' : 'Jenkins'} result`}>
-              {RESULT_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.key === 'never' && bounds ? 'Not run in range' : f.label} ({target === 'local' ? 'local' : 'Jenkins'})</option>)}
+              {RESULT_FILTERS.map((f) => <option key={f.key} value={f.key}>{bounds && f.key === 'never' ? 'Not run in range' : bounds && f.key === 'run' ? 'Run in range (all but untested)' : f.label} ({target === 'local' ? 'local' : 'Jenkins'})</option>)}
             </select>
             <select className="rg-select" value={grp} onChange={(e) => setGrp(e.target.value)}>
               <option value="all">All modules</option>
@@ -400,10 +419,44 @@ const Regression = () => {
             <span className="rg-chips-right">
               {bounds && <span className="rg-range-note"><CalendarRange size={11} /> Results from {rangeLabel(range)} · {localHist.length + jenkinsHist.length} runs</span>}
               <span className="rg-muted small">{filtered.length} shown</span>
+              <button type="button" className={`rg-chip ${showSummary ? 'on' : ''}`} onClick={toggleSummary} aria-pressed={showSummary}>Summary</button>
               {hasFilters && <button type="button" className="rg-link" onClick={clearFilters}>Clear filters</button>}
               <button type="button" className="rg-chip" disabled={!hasFilters} onClick={saveView}><BookmarkPlus size={11} /> Save view</button>
             </span>
           </div>
+
+          {showSummary && (
+            <div className="rg-summary" aria-label="Summary of shown cases">
+              <div className="rg-sum-item total"><b>{summary.total}</b><span>Total</span></div>
+              <span className="rg-sum-sep" />
+              {[
+                ['passed', 'Passed', 'passed'],
+                ['failed', 'Failed', 'failed'],
+                ['untested', 'Untested', null],
+                ['never', bounds ? 'Not run in range' : 'Never run', 'never'],
+              ].map(([k, label, filterKey]) => (
+                <button key={k} type="button" className={`rg-sum-item rg-sum-${k}`} disabled={!filterKey || !summary[k]}
+                  onClick={() => filterKey && setResult(result === filterKey ? 'all' : filterKey)}
+                  title={filterKey ? `Show only ${label.toLowerCase()} (${target === 'local' ? 'local' : 'Jenkins'})` : undefined}>
+                  <b>{summary[k]}</b><span>{label}</span>
+                </button>
+              ))}
+              {summary.other > 0 && <div className="rg-sum-item"><b>{summary.other}</b><span>Blocked / retest</span></div>}
+              <span className="rg-sum-sep" />
+              {CATS.map((c) => (
+                <button key={c} type="button" className={`rg-sum-item rg-sum-cat ${cat === c ? 'on' : ''}`} disabled={!summary.cats[c] && cat !== c}
+                  onClick={() => setCat(cat === c ? 'all' : c)} title={`Show only ${c}`}>
+                  <b>{summary.cats[c]}</b><span className={`rg-cat rg-cat-${c}`}>{c}</span>
+                </button>
+              ))}
+              {summary.total > 0 && (
+                <div className="rg-sum-bar" title={`${summary.passed} passed · ${summary.failed} failed · ${summary.total - summary.passed - summary.failed} other`}>
+                  <i style={{ width: `${(summary.passed / summary.total) * 100}%` }} />
+                  <em style={{ width: `${(summary.failed / summary.total) * 100}%` }} />
+                </div>
+              )}
+            </div>
+          )}
 
           <CaseTable
             rows={filtered} loading={loading} groupBy={groupBy} selected={selected} rowKey={rowKey} selectable={selectable}
