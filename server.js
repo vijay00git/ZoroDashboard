@@ -77,7 +77,7 @@ app.use((req, res) => {
     res.sendFile(path.join(__dirname, 'client/dist', 'index.html'));
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, '127.0.0.1', () => {   // localhost only: not reachable from other devices
     console.log(`\n=================================================`);
     console.log(`🚀 Zoro's Portal Server running at http://localhost:${PORT}`);
     console.log(`✅ App and APIs are active.`);
